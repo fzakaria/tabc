@@ -272,6 +272,8 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 			Network:     true,
 			MirrorPorts: options.MirrorPorts,
 			Volumes:     mounted,
+			Snap:        os.Getenv(envSnap) != "" || os.Getenv(envRestore) != "",
+			Restore:     os.Getenv(envRestore) != "",
 		},
 		spec:     guestSpec,
 		volumes:  volumes,
@@ -282,6 +284,7 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 		resolver: resolverFor(planned.ResolvConfPath),
 		root:     options.Root,
 		networks: networkNames(planned.Networks),
+		snap:     snapper{session: conversation, restore: os.Getenv(envRestore), logf: logger.Printf},
 	}
 	listener, err := net.Listen("tcp4", loopbackAddress)
 	if err != nil {
@@ -333,6 +336,11 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 				return errors.New("resize needs two positive numbers")
 			}
 			return conversation.send(pageMessage{Type: toPageResize, Cols: cols, Rows: rows})
+		case requestSnapshot:
+			if len(words) != 2 {
+				return errors.New("snapshot needs a file")
+			}
+			return pages.snap.take(words[1])
 		default:
 			return fmt.Errorf("unknown request %q", words[0])
 		}

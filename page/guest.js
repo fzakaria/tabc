@@ -16,7 +16,14 @@
 // but then the guest's network has to be one the SDK builds there, and
 // this guest's network is the supervisor (supervisorNet).
 
-import { checkSupport, createKernel, FsError, MemoryFs } from "./unkernel/web.mjs";
+import {
+  checkSupport,
+  createKernel,
+  decodeSnapshot,
+  encodeSnapshot,
+  FsError,
+  MemoryFs,
+} from "./unkernel/web.mjs";
 import { State, ToGuest, ToPage } from "./messages.js";
 
 // What the supervisor serves next to this page.
@@ -30,6 +37,8 @@ const NET_TCP_URL = "net/tcp";
 const INBOUND_URL = "in";
 const EXEC_URL = "ex";
 const VOLUME_URL = "vol/";
+// Snapshot spike: where a snapshot goes to, and comes from.
+const SNAP_URL = "snap";
 
 // Where the guest finds the image, and init with the container's spec.
 const LOWER_DIR = "/tabc/lower";
@@ -94,6 +103,7 @@ const FromSupervisor = Object.freeze({
   EXEC: "exec",
   WELCOME: "welcome",
   TAKEN: "taken",
+  SNAPSHOT: "snapshot",
 });
 const ToSupervisor = Object.freeze({
   READY: "ready",
@@ -699,6 +709,25 @@ async function runExec(vm, request) {
   socket.close();
 }
 
+// Snapshot spike: snapshot the running guest (it runs on) and post it
+// to the supervisor, which writes it to the file it was asked for.
+async function takeSnapshot(vm) {
+  try {
+    const t0 = performance.now();
+    const snapshot = await vm.snapshot({});
+    const t1 = performance.now();
+    const bytes = encodeSnapshot(snapshot);
+    const t2 = performance.now();
+    tell(ToSupervisor.LOG, {
+      message: `snapshot: taken in ${Math.round(t1 - t0)} ms (memory ${snapshot.memory.byteLength}, free ${snapshot.freeBytes}), encoded to ${bytes.length} in ${Math.round(t2 - t1)} ms, ttys ${JSON.stringify(snapshot.ttys)}`,
+    });
+    await fetch(SNAP_URL, { method: "POST", body: bytes });
+  } catch (error) {
+    tell(ToSupervisor.LOG, { message: `snapshot failed: ${error}` });
+    await fetch(`${SNAP_URL}?error=${encodeURIComponent(String(error))}`, { method: "POST" });
+  }
+}
+
 // Watch which ports the container's program listens on, and tell the
 // supervisor, which listens on the same ports outside. Init prints a
 // line per change, "+80" or "-80".
@@ -769,14 +798,20 @@ function statusOf(end) {
 
 // Run the container's program on a terminal. The supervisor's messages
 // become the terminal's input, signals and size.
-async function runOnTerminal(vm, config, incoming) {
-  const pty = await vm.spawn(`${BIN_DIR}/${INIT_NAME}`, [`${BIN_DIR}/${SPEC_NAME}`], {
-    user: "root",
-    cwd: "/",
-    cols: config.cols,
-    rows: config.rows,
-    term: config.term,
-  });
+async function runOnTerminal(vm, config, incoming, attachTo = null) {
+  // Snapshot spike: a snapshottable program is on a detachable session,
+  // the one kind a restore keeps, and a restored one is attached again.
+  const pty =
+    attachTo !== null
+      ? await vm.attach(attachTo, { cols: config.cols, rows: config.rows, replay: false })
+      : await vm.spawn(`${BIN_DIR}/${INIT_NAME}`, [`${BIN_DIR}/${SPEC_NAME}`], {
+          user: "root",
+          cwd: "/",
+          cols: config.cols,
+          rows: config.rows,
+          term: config.term,
+          ...(config.snap ? { detachable: true } : {}),
+        });
 
   incoming.onInput = (bytes) => pty.write(bytes);
   // A terminal has no end of input to pass on: its program reads until
@@ -886,6 +921,10 @@ async function main() {
         );
         return;
       }
+      if (t === FromSupervisor.SNAPSHOT) {
+        takeSnapshot(guest);
+        return;
+      }
       if (t === FromSupervisor.CONNECT) {
         connectInbound(guest, id, port).catch((error) =>
           tell(ToSupervisor.LOG, { message: `inbound to port ${port}: ${error}` }),
@@ -941,7 +980,19 @@ async function main() {
 
   // The log's timestamps are how a start-up's time is accounted for.
   tell(ToSupervisor.LOG, { message: `booting the kernel, ${cpus} CPUs` });
+  // Snapshot spike: boot from the supervisor's snapshot.
+  let restore;
+  if (config.restore) {
+    const t0 = performance.now();
+    const bytes = new Uint8Array(await (await fetch(SNAP_URL)).arrayBuffer());
+    const t1 = performance.now();
+    restore = decodeSnapshot(bytes);
+    tell(ToSupervisor.LOG, {
+      message: `snapshot: fetched ${bytes.length} bytes in ${Math.round(t1 - t0)} ms, decoded in ${Math.round(performance.now() - t1)} ms, ttys ${JSON.stringify(restore.ttys)}`,
+    });
+  }
   const vm = await createKernel({
+    ...(restore ? { restore } : {}),
     kernel: new URL(cpus > SINGLE_CPU ? KERNEL_SMP_URL : KERNEL_ONE_CPU_URL, location.href).href,
     cmdline: KERNEL_CMDLINE,
     memoryMiB: config.memoryMiB,
@@ -979,7 +1030,11 @@ async function main() {
     watchPorts(vm).catch((error) => tell(ToSupervisor.LOG, { message: `port watcher: ${error}` }));
   }
 
-  const running = config.terminal ? runOnTerminal(vm, config, incoming) : runOnPipes(vm, incoming);
+  const running = restore
+    ? runOnTerminal(vm, config, incoming, restore.ttys[0].id)
+    : config.terminal || config.snap
+      ? runOnTerminal(vm, config, incoming)
+      : runOnPipes(vm, incoming);
 
   // The program's handlers are set by the first synchronous part of
   // the run, after the spawn; what arrived before goes to them now.

@@ -39,6 +39,7 @@ const (
 	routeVolume   = "vol"
 	routeUnkernel = "unkernel"
 	routeXterm    = "xterm"
+	routeSnap     = "snap"
 	netLookup     = "dns"
 	netConnect    = "tcp"
 )
@@ -63,6 +64,10 @@ type pageConfig struct {
 	// Volumes are where in the guest the page mounts each volume, and
 	// whether read-only.
 	Volumes []pageVolume `json:"volumes"`
+	// Snap runs the program on a detachable session, so a snapshot keeps
+	// it; Restore boots from the snapshot at snap (snapshot spike).
+	Snap    bool `json:"snap"`
+	Restore bool `json:"restore"`
 }
 
 // pageVolume is one volume as the page mounts it.
@@ -99,6 +104,8 @@ type server struct {
 	// container's neighbours are looked for (internal/netreg).
 	root     string
 	networks []string
+
+	snap snapper
 }
 
 // newToken returns a fresh secret.
@@ -160,6 +167,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.volumes[index].Serve(w, r, op)
+	case routeSnap:
+		s.snap.serve(w, r)
 	case routeUnkernel:
 		s.serveShared(w, r, assets.Unkernel, remainder)
 	case routeXterm:
