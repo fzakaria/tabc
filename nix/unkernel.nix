@@ -9,11 +9,11 @@
 # container's page draws nothing.
 { pkgs }:
 let
-  version = "0.2.0-261125-cec0a49";
+  version = "0.2.0-261128-df6d726";
 
   tarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/unkernel/-/unkernel-${version}.tgz";
-    sha256 = "1i85h53db9fzj87ilsiyg4dv0qih01ali3ki2gdv93f4x9s5fzib";
+    sha256 = "1zbdq51gc22bz8ckpsjm1naaysjn4hzf6kbiy9n36qb9qmvyrghf";
   };
 
   # The package carries the one-CPU kernel, and the several-CPU kernel

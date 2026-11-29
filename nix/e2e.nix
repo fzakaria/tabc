@@ -79,6 +79,24 @@ pkgs.runCommand "tabc-e2e"
     cmp volume.txt wanted.txt
     test "$(cat volume/left)" = "from the guest"
 
+    # A hard link, which a package manager makes to put a file of its
+    # cache in place only if the name is free. The program asks for the
+    # link count under both names, reads the file by its new name, and
+    # tries the link again, which the taken name must refuse. The host
+    # then finds one file under the two names.
+    echo "a volume: a hard link"
+    volume volume-link '
+      echo kept > /v/tmp-1
+      ln /v/tmp-1 /v/lock
+      stat -c %h /v/lock
+      stat -c %h /v/tmp-1
+      cat /v/lock
+      ln /v/tmp-1 /v/lock 2> /dev/null || echo taken
+    ' > link.txt
+    printf '%s\n' 2 2 kept taken > wanted.txt
+    cmp link.txt wanted.txt
+    test "$(stat -c %i volume/tmp-1)" = "$(stat -c %i volume/lock)"
+
     # A change made on the host is one the page is not told of, so a
     # kept attribute has to run out by itself. The program says through
     # the volume that it is about to ask, then asks for a name that is
