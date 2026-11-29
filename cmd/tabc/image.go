@@ -64,8 +64,10 @@ type imageRun struct {
 	volumes     []plan.Volume
 	name        string
 	networks    []string
-	image       string
-	command     []string
+	// aliases are more names the container answers to on each network.
+	aliases []string
+	image   string
+	command []string
 
 	// entrypoint replaces the image's entry point when
 	// replaceEntrypoint is set, an empty one included.
@@ -147,6 +149,10 @@ func parseImageRun(args []string) (imageRun, error) {
 			var network string
 			network, err = value(name, inline, hasInline)
 			parsed.networks = append(parsed.networks, network)
+		case "--network-alias":
+			var alias string
+			alias, err = value(name, inline, hasInline)
+			parsed.aliases = append(parsed.aliases, alias)
 		case "-p", "--publish":
 			var text string
 			text, err = value(name, inline, hasInline)
@@ -399,6 +405,7 @@ func runImage(args []string) (int, error) {
 	if parsed.name != "" {
 		names = append(names, parsed.name)
 	}
+	names = append(names, parsed.aliases...)
 	for _, network := range parsed.networks {
 		planned.Networks = append(planned.Networks, plan.Network{Name: network, Names: names})
 	}
