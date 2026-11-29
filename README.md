@@ -119,6 +119,7 @@ $ tabc run -v "$PWD":/work -w /work alpine ls
 | `-p host:container`    | publish a port, on loopback by default        |
 | `-v dir:/path[:ro]`    | mount a directory, live and writable          |
 | `--name`, `--network`  | let containers find each other by name        |
+| `--network-alias`      | one more name on the container's networks     |
 | `--open`, `--link`     | run in your own browser instead of headless   |
 
 ### In your browser

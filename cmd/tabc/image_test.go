@@ -37,6 +37,18 @@ func TestParseImageRun(t *testing.T) {
 	}
 }
 
+// TestParseImageRunNetworkAlias checks that each --network-alias, in
+// either form, adds one more name for the container's networks.
+func TestParseImageRunNetworkAlias(t *testing.T) {
+	parsed, err := parseImageRun([]string{"--network", "app", "--name", "db-1", "--network-alias", "db", "--network-alias=postgres", "alpine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"db", "postgres"}; !reflect.DeepEqual(parsed.aliases, want) {
+		t.Errorf("aliases = %q, want %q", parsed.aliases, want)
+	}
+}
+
 // TestParseImageRunEntrypoint checks --entrypoint: a value replaces the
 // image's entry point with that one word, an empty value removes the
 // entry point, and without the flag the image's own stays.
