@@ -232,60 +232,115 @@ asked is the program's process on the host. An engine passes
 in the pid file, so the engine has a process to wait on. A command
 that goes away takes its program with it.
 
-## Moving to another tab
+## Saving a guest
 
-A container in a browser somebody brought ends when that tab does. One
-started with `tabc run --movable` can be moved first. This is a spike:
-it works, and its edges are listed below.
+A container's guest is a machine in one page's memory. `tabc park` has
+the page save that machine, and the save can go two places: to a file,
+from which new containers start, or to the container's own supervisor,
+for the next page to pick up.
 
-`tabc park <id>` asks the supervisor, which asks the page. The page has
-the SDK take a snapshot: every task in the guest is brought to a point
-where its whole state is in the guest's memory, and the memory is
-copied, less the pages the kernel says are free. The guest waits there
-while the page sends the snapshot to the supervisor with one PUT, and
-stops for good only once the supervisor has it. A snapshot that does
-not arrive is given up, and the guest runs on. The supervisor keeps the
-snapshot in the container's state directory and lets the page go. The
-container is parked: it has no page, and its supervisor waits.
+### What a save is
 
-The next page to open the container's address is told to restore. It
-fetches the snapshot, hands it to the SDK in place of booting, and
-takes over the terminal session the program is on. The program is the
-same process, with what it had in memory, and its clock of elapsed time
-has not moved while it was parked.
+The page has the SDK take a snapshot: every task in the guest is
+brought to a point where its whole state is in the guest's memory, and
+the memory is copied, less the pages the kernel says are free. Taking
+one of a shell in Alpine stops the guest for about 30 ms.
 
-Only a terminal session of the guest's outlives a restore, never a
-program on pipes. So a movable container's program always runs on a
-terminal session. If the container asked for no terminal, the guest's
-init makes the session raw (`tabc-init --raw`), which carries bytes
-unchanged, and that is where the edges are: the program sees a terminal
-on its three descriptors, its error output arrives with its output, and
-the end of its input never reaches it.
+A snapshot is 43 MiB for a shell loop in Alpine, of a guest with
+1024 MiB, and gzip takes it to about a seventh. A page compresses
+unless the supervisor is on the page's own machine, where sending the
+bytes is quicker than compressing them.
 
-A snapshot is 32 MiB for a shell in Alpine and 58 MiB for Redis, of a
-guest with 1024 MiB. gzip takes the first to 4.4 MiB and the second to
-12 MiB, and a page applies it unless the supervisor is on the page's
-own machine, where sending the bytes is quicker than compressing them.
-On one machine, with the second browser opened the moment the first is
-closed, the shell's program is stopped for half a second.
+### To a file
 
-What the supervisor holds is kept, since the supervisor is the same
-process throughout: where the output goes, published ports, names on
-tabc networks, and input and signals that arrive with no page, which
-wait for the next one. SIGKILL ends a parked container outright.
+`tabc park <id> FILE` saves and lets the guest run on. The page sends
+the snapshot to the supervisor with one PUT, and the supervisor writes
+a snapshot file (`internal/snapshot`): a magic line, a header, and the
+guest's bytes as the page sent them. The header is the container's
+plan: what the guest's bytes do not say about the container the guest
+ran in. The file takes its name only once it is whole, and nothing of
+it passes through the container's state directory, which on Linux is
+memory.
 
-What only the old page held is lost:
+With `--stop` the guest waits at the point the snapshot was taken
+until the supervisor has the file, and then stops for good; the
+container ends with the status of a program that was killed, since the
+program did not end.
+
+`tabc restore FILE` starts a new container whose supervisor is parked
+on the file from its first moment. The plan is the file's, changed
+only where the command line says the new container stands elsewhere:
+name, networks, ports, the host directory behind a volume. The image
+is found again by name and checked against the hash of its
+configuration, because the guest has the image's files open. The first
+page is told to restore, fetches the guest out of the file where it
+lies, and hands it to the SDK in place of booting. The guest resumes
+with the CPUs and the memory it was saved with, whatever the machine
+would have given a new one.
+
+A file that is not a snapshot file is refused before anything starts.
+A guest the first page cannot resume fails the container with the
+page's reason: no page was ever the container, so there is nothing to
+keep for a second one.
+
+### Between pages
+
+A container in a browser somebody brought ends when that tab does.
+`tabc park <id>`, with no file, moves it first: the guest stops as
+with `--stop`, the supervisor keeps the snapshot in the user's cache
+and lets the page go, and the container is parked, with no page and
+its supervisor waiting. The next page to open the container's address
+is told to restore. A page that fails to is let go, and the container
+stays parked for another.
+
+A container in tabc's own headless browser is refused this: no other
+browser can open its page, so it would wait for ever.
+
+The supervisor is the same process throughout, so what the supervisor
+holds is kept: where the output goes, published ports, names on tabc
+networks, and input and signals that arrive with no page, which wait
+for the next one. SIGKILL ends a parked container outright.
+
+### The program's session
+
+The guest reaches the host through a relay, and a restore resets every
+connection the relay has, since the page at the other end is gone. A
+session the relay was told is detachable is kept through the reset:
+the program stays, and a new connection takes the session over. The
+page opens the container's program in such a session, on a terminal or
+on pipes, and a page that resumes takes over the one session the
+snapshot lists.
+
+unkernel has this for terminals only. For pipes it is a patch the
+build applies (`nix/unkernel.nix`, pithings/unkernel#102): the relay
+stops reading a detached program's output, so the program waits with
+its pipes full and nothing is lost, and the frame the reset cut off is
+sent again to whoever attaches. Without it a program on pipes would
+have to be put on a terminal to be saved, and would see one.
+
+### What is lost
 
 - Connections. The guest's sockets are in the snapshot and their other
   ends are not. A guest program that writes to one is answered with a
   reset; one that only waits to read waits for ever. A server in the
   guest keeps its listening socket and accepts new connections.
-- Second programs. `tabc exec` runs a program on pipes, which the
-  restore hangs up.
-- Output the program writes between the guest resuming and the page
-  taking the terminal session over, a few milliseconds. The guest keeps
+- Second programs. `tabc exec` opens a session that is not detachable,
+  which the restore hangs up.
+- Input in flight: bytes the supervisor had sent and the guest's relay
+  had not read when the snapshot was taken.
+- On a terminal, output written between the guest resuming and the
+  page taking the session over, a few milliseconds. The guest keeps
   the session's last 64 KiB for a page to replay, with no way to ask
-  for only what was missed, so the page does not ask.
+  for only what was missed, so the page does not ask. On pipes nothing
+  is lost.
+- A volume's files are not in the snapshot. A restore finds the volume
+  as the host has it now, and the guest's open files on it are opened
+  again by path.
+
+A guest restored twice is two machines with one past. The kernel's
+random numbers are reseeded at each restore and the clock is set from
+the host's, so the two differ from then on, but what a program had
+already drawn or seeded for itself is in both.
 
 ## Windows
 
@@ -333,7 +388,7 @@ it.
 
 ## What is missing
 
-UDP, a CPU limit that throttles, checkpointing, building images without Docker.
+UDP, a CPU limit that throttles, building images without Docker.
 x86-64 images, since the guest runs aarch64.
 
 [unkernel]: https://github.com/pithings/unkernel

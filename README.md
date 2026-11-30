@@ -132,6 +132,48 @@ The container opens as a tab you can see, with a terminal in it. Type
 in the tab or in the terminal you started it from; each shows the
 other. `--link` prints the address and waits for you to open it.
 
+### Save a container, and start from the save
+
+```console
+$ tabc run --name api -v "$PWD":/app my-api   # slow to start
+$ tabc park api warm.snap                     # saved; api runs on
+$ tabc restore --name api-2 -p 8081:8080 -v ~/other:/app warm.snap
+```
+
+`tabc park <container> <file>` saves the running guest to a file: the
+program's memory, mid-step. The container runs on, so it can be saved
+as often as you like; `--stop` ends it once the file is written.
+`tabc restore <file>` starts a new container where the saved one was.
+The program does not start again. It carries on in the same process,
+a second or so after the command.
+
+Told nothing, the new container is the saved one again: same name,
+ports, networks and volumes. That is a container put to sleep and
+woken. Told a name, ports, networks or directories for its volumes, it
+is a copy beside the first, which is how one warm container becomes
+several.
+
+| flag                           | what it does                             |
+| ------------------------------ | ---------------------------------------- |
+| `--name`, `-p`                 | the new container's name and ports       |
+| `--network`, `--network-alias` | its networks, and its names on them      |
+| `-v dir:/path`                 | another directory behind a volume it has |
+| `-i`, `--open`, `--link`       | as for `run`                             |
+
+What the program is comes from the file: the image, the command, the
+environment, whether it has a terminal, its memory and CPUs. The file
+holds the program's memory and its environment, secrets included, and
+is written readable by you alone.
+
+A copy does not share the first container's connections: sockets that
+were open when the guest was saved are reset in the copy. Each copy's
+kernel reseeds its random numbers, but a program that seeded a
+generator of its own before the save has the same seed in every copy.
+
+`tabc park <container>` with no file moves a container you have open
+in a browser tab (`--open`, `--link`) to another tab: the guest stops,
+and the next browser to open its page resumes it.
+
 ### Compose, without a Docker daemon
 
 The `docker` program is only a client: every command is a request to a
