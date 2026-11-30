@@ -316,6 +316,17 @@ function volumeFs(index) {
   };
   const ask = (op, path, extra = {}) => request(op, { p: path, ...extra });
 
+  // The volume's root is answered for without the host directory's
+  // inode number. The guest identifies a file by that number, and keeps
+  // a mount's root for as long as the mount is there. A guest restored
+  // from a snapshot with the volume in another directory of the host
+  // (`tabc restore -v`) would be told another number for the root it
+  // has, and would call the root stale. With no number given, the SDK
+  // makes one from the root's path in the mount, which is the same in
+  // every directory. Every other file keeps the host's number, which is
+  // what makes two names of one file one file.
+  const withoutInode = ({ ino: _hostInode, ...attr }) => attr;
+
   // Attributes by path, each with when it was asked, as a promise so
   // that questions arriving together share one request. A name that is
   // not there is kept as that answer too, since a program looking for a
@@ -358,7 +369,10 @@ function volumeFs(index) {
     }
     return keep(
       path,
-      ask("attr", path).then((response) => response.json()),
+      ask("attr", path).then(async (response) => {
+        const attr = await response.json();
+        return path === ROOT ? withoutInode(attr) : attr;
+      }),
     );
   };
 
