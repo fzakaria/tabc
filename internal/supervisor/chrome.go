@@ -54,6 +54,12 @@ var chromiumFlags = []string{
 	"--disable-background-timer-throttling",
 	"--disable-renderer-backgrounding",
 	"--disable-backgrounding-occluded-windows",
+	// On macOS, Chrome keeps its cookie key in the user's Keychain. The
+	// profile is new and HOME points into it, so Chrome makes a new
+	// Keychain item, and while the screen is locked it waits on that
+	// forever: the page never boots the guest. The profile is thrown
+	// away with the container, so a key kept in memory is enough.
+	"--use-mock-keychain",
 }
 
 // makeProfile makes the browser's profile directory for a container
