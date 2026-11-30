@@ -24,6 +24,7 @@ const (
 	flagAllShort     = "a"
 	flagVersion      = "version"
 	flagVersionShort = "v"
+	flagStop         = "stop"
 	// FlagConsoleSocket names the socket an engine waits on for the
 	// program's terminal.
 	FlagConsoleSocket = "console-socket"
@@ -78,6 +79,9 @@ type Invocation struct {
 	Force   bool
 	All     bool
 	Version bool
+
+	// Stop is `park --stop`: the container ends once its guest is saved.
+	Stop bool
 
 	// MirrorPorts is the supervisor's own flag (FlagMirrorPorts).
 	MirrorPorts bool
@@ -144,6 +148,8 @@ func Parse(args []string) (Invocation, error) {
 			if inv.Command == "" {
 				inv.Version = true
 			}
+		case flagStop:
+			inv.Stop = true
 		case FlagMirrorPorts:
 			inv.MirrorPorts = true
 		}

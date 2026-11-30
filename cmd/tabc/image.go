@@ -56,7 +56,6 @@ type imageRun struct {
 	pull        bool
 	open        bool
 	link        bool
-	restore     string
 	env         []string
 	cwd         string
 	user        string
@@ -129,15 +128,6 @@ func parseImageRun(args []string) (imageRun, error) {
 			// The same, started by the user opening the address tabc
 			// prints.
 			parsed.link = true
-		case "--restore":
-			// Start from a parked guest in place of booting one: the
-			// program goes on from where the snapshot was taken, with
-			// this container's volumes, ports and networks. The volumes
-			// must be at the paths the snapshot's container had them.
-			var file string
-			if file, err = value(name, inline, hasInline); err == nil {
-				parsed.restore, err = filepath.Abs(file)
-			}
 		case "--pull":
 			// Ask the registry even for an image the cache has.
 			parsed.pull = true
@@ -211,7 +201,7 @@ func parseImageRun(args []string) (imageRun, error) {
 			return parsed, err
 		}
 	}
-	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--restore snapshot] [--pull] [--name name] [--network network] [--network-alias name] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] <image> [program...]")
+	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--pull] [--name name] [--network network] [--network-alias name] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] <image> [program...]")
 }
 
 // parsePull reads the words after `pull`: one image.
@@ -379,7 +369,8 @@ func runImage(args []string) (int, error) {
 		Publish:     parsed.publish,
 		Volumes:     parsed.volumes,
 		Title:       strings.Join(append([]string{parsed.image}, parsed.command...), " "),
-		Restore:     parsed.restore,
+		Image:       parsed.image,
+		ImageID:     pulled.ID,
 	}
 	if parsed.open {
 		planned.Browser = plan.BrowserOpen
@@ -388,13 +379,36 @@ func runImage(args []string) (int, error) {
 		planned.Browser = plan.BrowserLink
 	}
 
+	id, err := newID()
+	if err != nil {
+		return 0, err
+	}
+
+	// On each network the container answers to its id and, if it was
+	// given one, its name.
+	names := []string{id}
+	if parsed.name != "" {
+		names = append(names, parsed.name)
+	}
+	names = append(names, parsed.aliases...)
+	for _, network := range parsed.networks {
+		planned.Networks = append(planned.Networks, plan.Network{Name: network, Names: names})
+	}
+	return launch(id, parsed.name, planned, parsed.terminal, parsed.interactive)
+}
+
+// launch runs a planned container under an id and a name, on this
+// command's terminal if the program has one, and returns the program's
+// status. `run` gets here with a plan made from an image, and `restore`
+// with the plan a snapshot file holds.
+func launch(id, name string, planned plan.Plan, terminal, interactive bool) (int, error) {
 	// A terminal is the one tabc was started on, raw for as long as the
 	// program runs: the guest's terminal does the line editing and the
 	// echo, and every key has to reach the guest as typed.
 	stdin := int(os.Stdin.Fd())
-	if parsed.terminal {
+	if terminal {
 		if !term.IsTerminal(stdin) {
-			return 0, errors.New("-t needs a terminal, and the input is not one")
+			return 0, errors.New("the program has a terminal, and the input is not one")
 		}
 		planned.Terminal = plan.TerminalInherit
 		planned.Cols, planned.Rows, _ = terminalSize()
@@ -409,31 +423,17 @@ func runImage(args []string) (int, error) {
 
 	// Without -i the program has no input, as with every engine.
 	var input *os.File
-	if !parsed.interactive && !parsed.terminal {
-		input, err = os.Open(os.DevNull)
+	if !interactive && !terminal {
+		devNull, err := os.Open(os.DevNull)
 		if err != nil {
 			return 0, err
 		}
-		defer input.Close()
+		defer devNull.Close()
+		input = devNull
 	}
 
-	id, err := newID()
-	if err != nil {
-		return 0, err
-	}
 	root := state.Root("")
-
-	// On each network the container answers to its id and, if it was
-	// given one, its name.
-	names := []string{id}
-	if parsed.name != "" {
-		names = append(names, parsed.name)
-	}
-	names = append(names, parsed.aliases...)
-	for _, network := range parsed.networks {
-		planned.Networks = append(planned.Networks, plan.Network{Name: network, Names: names})
-	}
-	record := state.Container{ID: id, Name: parsed.name, Status: state.Creating, Created: time.Now().UTC()}
+	record := state.Container{ID: id, Name: name, Status: state.Creating, Created: time.Now().UTC()}
 	process, dir, err := runner.Create(record, planned, runner.Launch{
 		Root:  root,
 		ID:    id,

@@ -72,6 +72,11 @@ type Container struct {
 	// did not start is to load it.
 	URL string `json:"url,omitempty"`
 
+	// Snapshot is the file the guest is kept in while the container is
+	// parked between pages, which is outside the container's directory
+	// (internal/supervisor, ownSnapshotPath).
+	Snapshot string `json:"snapshot,omitempty"`
+
 	// Registrations are the files that put the container on tabc
 	// networks (internal/netreg), removed with the container.
 	Registrations []string `json:"registrations,omitempty"`
@@ -149,12 +154,15 @@ func Load(root, id string) (Container, error) {
 	return c, nil
 }
 
-// Remove deletes a container's directory, and the browser's profile if
-// the record names one elsewhere.
+// Remove deletes a container's directory, and what the record names
+// elsewhere: the browser's profile and a parked guest's snapshot.
 func Remove(root, id string) error {
 	if record, err := Load(root, id); err == nil {
 		if record.Profile != "" {
 			os.RemoveAll(record.Profile)
+		}
+		if record.Snapshot != "" {
+			os.Remove(record.Snapshot)
 		}
 		for _, file := range record.Registrations {
 			os.Remove(file)

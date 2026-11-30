@@ -75,6 +75,9 @@ type pageMessage struct {
 	// numbers for a park or a resume (park.go).
 	Restore bool  `json:"restore,omitempty"`
 	Stats   Stats `json:"stats,omitempty"`
+	// Keep, in a park, tells the page that the guest is to run on once
+	// the page has saved it.
+	Keep bool `json:"keep,omitempty"`
 }
 
 // session is the supervisor's conversation with the container's page.
@@ -109,8 +112,12 @@ type session struct {
 	parkAnswer  chan parkOutcome
 	heldSignals []string
 	onResumed   func()
+	// parkKind is what becomes of the guest in the park in progress.
+	parkKind parkKind
 
+	// up says the guest has been up: a page booted it, or resumed it.
 	readyOnce sync.Once
+	up        bool
 }
 
 func newSession(stdout, stderr io.Writer, logf func(string, ...any)) *session {
@@ -188,7 +195,7 @@ func (s *session) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch message.Type {
 		case fromPageReady:
-			s.readyOnce.Do(func() { close(s.ready) })
+			s.markUp()
 		case fromPageExit:
 			select {
 			case s.exit <- message.Status:
@@ -223,6 +230,15 @@ func (s *session) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// markUp records that the guest is up, and tells whoever waits for
+// that.
+func (s *session) markUp() {
+	s.mu.Lock()
+	s.up = true
+	s.mu.Unlock()
+	s.readyOnce.Do(func() { close(s.ready) })
 }
 
 // send writes one text message to the page.

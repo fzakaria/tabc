@@ -221,16 +221,3 @@ func TestParseCPUs(t *testing.T) {
 		}
 	}
 }
-
-// TestParseImageRunRestore checks --restore: the snapshot's path is
-// kept absolute, since the supervisor that reads the file runs in
-// another directory. It parses one command line.
-func TestParseImageRunRestore(t *testing.T) {
-	restored, err := parseImageRun([]string{"--restore", "warm.snap", "alpine", "true"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filepath.IsAbs(restored.restore) || filepath.Base(restored.restore) != "warm.snap" {
-		t.Errorf("--restore: %+v", restored)
-	}
-}

@@ -32,6 +32,7 @@ import (
 	"github.com/fzakaria/tabc/internal/plan"
 	"github.com/fzakaria/tabc/internal/rootfs"
 	"github.com/fzakaria/tabc/internal/signals"
+	"github.com/fzakaria/tabc/internal/snapshot"
 	"github.com/fzakaria/tabc/internal/state"
 )
 
@@ -259,18 +260,25 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 	// own is running.
 	second := newExecs(conversation, guestSpec, terminalType, logger.Printf)
 
-	// The container's move to another page, which `tabc park` starts.
-	// The snapshot is the guest's memory at most, and is stale once a
-	// page has resumed from it.
+	// Saving the guest, which `tabc park` asks for. A snapshot is the
+	// guest's memory at most, and the container's own is stale once a
+	// page has resumed from it. The snapshot's file is in the record
+	// too, so a delete of a container whose supervisor was killed still
+	// removes it.
 	guestMemoryMiB := memoryMiB(planned.MemoryBytes)
-	move := newParking(conversation, filepath.Join(dir, snapshotFile),
+	record.Snapshot = ownSnapshotPath(dir, options.ID)
+	move := newParking(conversation, record.Snapshot,
 		int64(guestMemoryMiB)*bytesPerMiB+snapshotSlackBytes, logger.Printf)
 	move.running = second.running.Load
+	move.headless = planned.Browser == plan.BrowserHeadless
+	move.describe = func() snapshot.Header {
+		return snapshot.Header{Name: record.Name, Plan: planToRestore(planned)}
+	}
 	conversation.onResumed = move.discard
 	defer move.discard()
 	if planned.Restore != "" {
-		if err := move.restoreFrom(planned.Restore); err != nil {
-			return 0, fmt.Errorf("restoring %s: %w", planned.Restore, err)
+		if err := move.startOn(planned.Restore); err != nil {
+			return 0, fmt.Errorf("restoring: %w", err)
 		}
 		logger.Printf("parked on %s: the first page resumes it", planned.Restore)
 	}
@@ -522,6 +530,13 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 				forced = time.After(killGrace)
 			}
 
+		case <-move.stopped:
+			// `tabc park --stop`: the guest is in a file, and stopped in
+			// the page. The program did not end, so the container's
+			// status is the one for a program that was killed.
+			logger.Printf("parked to a file, and stopped")
+			return finish(dir, record, logger, signalStatusBase+signals.Number(signalKill)), nil
+
 		case <-forced:
 			logger.Printf("the guest did not report the kill; ending the container")
 			return finish(dir, record, logger, signalStatusBase+signals.Number(signalKill)), nil
@@ -686,6 +701,16 @@ func orTitle(title, id string) string {
 		return id
 	}
 	return title
+}
+
+// planToRestore returns a container's plan as a snapshot file keeps it,
+// for a container that is started on the file: without what belongs to
+// one run of the container alone, the snapshot the run was started on
+// and the browser that loaded the run's page.
+func planToRestore(planned plan.Plan) plan.Plan {
+	planned.Restore = ""
+	planned.Browser = plan.BrowserHeadless
+	return planned
 }
 
 // networkNames returns the names of the networks a plan puts the

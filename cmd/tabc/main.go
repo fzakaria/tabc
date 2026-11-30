@@ -9,10 +9,12 @@
 //	tabc kill <id> <signal>
 //	tabc delete <id>
 //
-// A container in a browser somebody brought can be moved to another
-// tab (park.go):
+// A running container's guest can be saved (park.go): between pages,
+// to move the container to another browser tab, or to a file, which
+// starts new containers (restore.go):
 //
-//	tabc park <id> [file]
+//	tabc park [--stop] <id> [file]
+//	tabc restore <file>
 //
 // and with no engine at all, tabc pulls an image and runs it:
 //
@@ -59,6 +61,7 @@ const (
 	commandList     = "list"
 	commandPull     = "pull"
 	commandPark     = "park"
+	commandRestore  = "restore"
 )
 
 // exitError is tabc's own failure status, apart from a program's.
@@ -125,6 +128,12 @@ func main() {
 		err = pullImage(argumentsAfter(os.Args[1:], commandPull))
 	case commandPark:
 		err = park(inv, os.Stdout)
+	case commandRestore:
+		var status int
+		status, err = restoreSnapshot(argumentsAfter(os.Args[1:], commandRestore))
+		if err == nil {
+			os.Exit(status)
+		}
 	case commandExec:
 		var status int
 		status, err = execCommand(inv, argumentsAfter(os.Args[1:], commandExec))

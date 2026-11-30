@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +9,15 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/fzakaria/tabc/internal/snapshot"
 )
 
 // Moving a container to another tab. The container's guest is a machine
@@ -32,6 +34,11 @@ import (
 // holds stays: the program's output and input, published ports, names on
 // tabc networks. What only the old page held is gone: the guest's open
 // TCP connections and the second programs `tabc exec` started.
+//
+// `tabc park <id> FILE` saves the guest to a file instead
+// (internal/snapshot), and the container runs on, or with --stop ends.
+// `tabc restore FILE` starts a new container parked on that file: its
+// first page resumes the guest in place of booting one.
 
 // The messages that park and resume a guest, by their `t` field.
 const (
@@ -55,9 +62,16 @@ const (
 	snapshotMode = 0o600
 )
 
-// SnapshotFile is the parked guest's file in a container's state
-// directory, for `tabc park` to copy out.
-const SnapshotFile = snapshotFile
+// A container parked between pages keeps its guest on disk, in a
+// directory of the user's cache, and not in the container's state
+// directory: state is in memory on Linux, and a guest is tens or
+// hundreds of megabytes.
+const (
+	parkedCacheName = "tabc"
+	parkedDirName   = "parked"
+	parkedDirMode   = 0o700
+	parkedSuffix    = ".bin"
+)
 
 // A page may compress the snapshot before storing it, and says so in
 // the request's content encoding. The supervisor keeps the bytes as
@@ -141,6 +155,19 @@ var (
 	errPageLeft      = errors.New("the page went away while parking, and the container with it")
 	errNotRunning    = errors.New("the container is not running")
 	errSnapshotState = errors.New("no snapshot is wanted now")
+	errHeadlessMove  = errors.New("the container runs in tabc's own browser, whose page no other browser can open: give a file to save the guest to (tabc park <id> FILE)")
+	errStopNeedsFile = errors.New("--stop needs a file to save the guest to")
+)
+
+// parkKind is what becomes of the guest once the page has saved it.
+type parkKind int
+
+const (
+	// parkStops: the guest stops in the page, which is let go. The
+	// container is parked, or ended if that was asked for.
+	parkStops parkKind = iota
+	// parkRunsOn: the guest runs on in the same page.
+	parkRunsOn
 )
 
 // setPhase moves the conversation to a phase and wakes whoever waits
@@ -160,7 +187,7 @@ func (s *session) inPhase(want phase) bool {
 // park asks the page to save the guest and waits for the page's answer:
 // the page's numbers once the snapshot is stored and the guest stopped,
 // or why the guest was not saved.
-func (s *session) park(timeout time.Duration) (Stats, error) {
+func (s *session) park(timeout time.Duration, kind parkKind) (Stats, error) {
 	// One park at a time, and only of a guest some page is running.
 	s.mu.Lock()
 	refusal := s.parkRefusal()
@@ -170,10 +197,11 @@ func (s *session) park(timeout time.Duration) (Stats, error) {
 	}
 	answer := make(chan parkOutcome, 1)
 	s.parkAnswer = answer
+	s.parkKind = kind
 	s.setPhase(phaseParking)
 	s.mu.Unlock()
 
-	if err := s.send(pageMessage{Type: toPagePark}); err != nil {
+	if err := s.send(pageMessage{Type: toPagePark, Keep: kind == parkRunsOn}); err != nil {
 		s.endPark(parkOutcome{err: err})
 	}
 
@@ -230,13 +258,30 @@ func (s *session) sendSignals(held []string) {
 	}
 }
 
-// parked records that the page on socket stored the snapshot and stopped
-// the guest. The page is let go: the next page to connect is told to
-// restore. It reports whether the page was parking at all.
+// parked records that the page on socket stored the snapshot. A guest
+// that was to run on does, in the same page, which takes the signals
+// held meanwhile. A guest that stopped has its page let go: the next
+// page to connect is told to restore. It reports whether the page is
+// let go.
 func (s *session) parked(socket *websocket.Conn, stats Stats) bool {
 	s.mu.Lock()
 	if s.phase != phaseParking || s.socket != socket {
 		s.mu.Unlock()
+		return false
+	}
+	if s.parkKind == parkRunsOn {
+		held := s.heldSignals
+		s.heldSignals = nil
+		answer := s.parkAnswer
+		s.parkAnswer = nil
+		s.setPhase(phaseLive)
+		s.mu.Unlock()
+
+		s.logf("saved, and running on: %s", stats)
+		if answer != nil {
+			answer <- parkOutcome{stats: stats}
+		}
+		s.sendSignals(held)
 		return false
 	}
 	s.socket = nil
@@ -262,9 +307,9 @@ func (s *session) resumed(stats Stats) {
 	s.mu.Unlock()
 
 	s.logf("resumed: %s", stats)
-	// A container started on a snapshot (`--restore`) has no page that
-	// booted: the guest is up once the first page has resumed it.
-	s.readyOnce.Do(func() { close(s.ready) })
+	// A container started on a snapshot (`tabc restore`) has no page
+	// that booted: the guest is up once the first page has resumed it.
+	s.markUp()
 	if s.onResumed != nil {
 		s.onResumed()
 	}
@@ -275,10 +320,15 @@ func (s *session) resumed(stats Stats) {
 // was restoring the snapshot and could not is let go, and the container
 // stays parked for the next page: the snapshot is as good as it was. It
 // reports whether the error was such a page's.
+//
+// A container whose guest was never up is not kept: it was started on a
+// snapshot file (`tabc restore`), no page has been the container yet,
+// and a file this page cannot resume is the container's failure, to be
+// told to whoever started it.
 func (s *session) resumeFailed(socket *websocket.Conn, message string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.phase != phaseResuming || s.socket != socket {
+	if s.phase != phaseResuming || s.socket != socket || !s.up {
 		return false
 	}
 	s.socket = nil
@@ -335,43 +385,100 @@ func (s *session) waitLive() {
 	}
 }
 
-// parking is the supervisor's side of a container's move: the control
-// request that parks the guest, and the snapshot a page stores and the
-// next page fetches.
+// parking is the supervisor's side of saving a container's guest: the
+// control request that asks for it, and the snapshot a page stores and
+// a page that resumes fetches.
 type parking struct {
 	conversation *session
 	logf         func(format string, args ...any)
 
-	// path is the snapshot's file, and limit the most bytes a page may
-	// store there. encoding is the content encoding the page stored the
-	// snapshot under, empty for none.
-	path  string
+	// own is the file the guest is kept in while the container is parked
+	// between pages, and limit the most bytes of guest a page may store.
+	own   string
 	limit int64
 
-	mu       sync.Mutex
-	encoding string
+	// running says whether the container's program has been started, and
+	// headless that the container's page is in tabc's own browser, where
+	// no other browser can open the page.
+	running  func() bool
+	headless bool
+	// describe returns the header of a snapshot file of this container.
+	describe func() snapshot.Header
+	// stopped is told when a park that was to end the container has
+	// saved the guest.
+	stopped chan struct{}
 
-	// running says whether the container's program has been started.
-	running func() bool
+	// busy is held for the whole of one park: the file below is that
+	// park's.
+	busy sync.Mutex
+
+	mu sync.Mutex
+	// encoding is the content encoding the guest in own was stored
+	// under, empty for none.
+	encoding string
+	// file is where the park in progress saves the guest, as a snapshot
+	// file: empty for own.
+	file string
+	// started is the snapshot file the container was started on (`tabc
+	// restore`), until a page has resumed from it. The file is served as
+	// it lies and is the user's: it is never copied or removed.
+	started *snapshot.File
 }
 
-func newParking(conversation *session, path string, limit int64, logf func(string, ...any)) *parking {
+// newParking returns the parking of a container whose own snapshot is
+// kept at own.
+func newParking(conversation *session, own string, limit int64, logf func(string, ...any)) *parking {
 	return &parking{
 		conversation: conversation,
 		logf:         logf,
-		path:         path,
+		own:          own,
 		limit:        limit,
 		running:      func() bool { return false },
+		describe:     func() snapshot.Header { return snapshot.Header{} },
+		stopped:      make(chan struct{}, 1),
 	}
 }
 
-// handle serves one park request on a control connection: the answer is
-// "ok" and a line of the page's numbers, or the reason the container is
-// not parked.
-func (p *parking) handle(connection net.Conn, _ *bufio.Reader, _ []string) {
+// ownSnapshotPath returns where a container's own snapshot is kept: a
+// file of the user's cache, on disk, or in the container's state
+// directory when the user has no cache directory.
+func ownSnapshotPath(dir, id string) string {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return filepath.Join(dir, snapshotFile)
+	}
+	return filepath.Join(cache, parkedCacheName, parkedDirName, id+parkedSuffix)
+}
+
+// ParkRequest is what `tabc park` asks of a supervisor.
+type ParkRequest struct {
+	// File is the snapshot file to save the guest to. Empty parks the
+	// container between pages: the guest stops, and resumes in the next
+	// browser to open the container's address.
+	File string `json:"file,omitempty"`
+	// Stop ends the container once the guest is in File. Without it the
+	// container runs on.
+	Stop bool `json:"stop,omitempty"`
+}
+
+// handle serves one park request on a control connection: after the
+// request's line comes the request as a line of JSON, and the answer is
+// "ok" and a line of the page's numbers, or the reason the guest was not
+// saved.
+func (p *parking) handle(connection net.Conn, reader *bufio.Reader, _ []string) {
 	connection.SetDeadline(time.Now().Add(parkTimeout + controlTimeout))
 
-	stats, err := p.park()
+	var request ParkRequest
+	line, err := reader.ReadString('\n')
+	if err == nil {
+		err = json.Unmarshal([]byte(line), &request)
+	}
+	if err != nil {
+		fmt.Fprintf(connection, "a park request that cannot be read: %v\n", err)
+		return
+	}
+
+	stats, err := p.park(request)
 	if err != nil {
 		fmt.Fprintln(connection, err.Error())
 		return
@@ -383,15 +490,40 @@ func (p *parking) handle(connection net.Conn, _ *bufio.Reader, _ []string) {
 	}
 	fmt.Fprintln(connection, answerOK)
 	fmt.Fprintln(connection, string(encoded))
+
+	// The container ends only after its user has the answer.
+	if request.Stop {
+		p.stopped <- struct{}{}
+	}
 }
 
-// park has the page save the guest, if the container's program is
-// running.
-func (p *parking) park() (Stats, error) {
-	if !p.running() {
+// park has the page save the guest as a request asks, if the request is
+// one this container can serve.
+func (p *parking) park(request ParkRequest) (Stats, error) {
+	switch {
+	case !p.running():
 		return nil, errNotRunning
+	case request.Stop && request.File == "":
+		return nil, errStopNeedsFile
+	case request.File == "" && p.headless:
+		return nil, errHeadlessMove
 	}
-	return p.conversation.park(parkTimeout)
+
+	// One park at a time.
+	if !p.busy.TryLock() {
+		return nil, errParkBusy
+	}
+	defer p.busy.Unlock()
+	p.mu.Lock()
+	p.file = request.File
+	p.mu.Unlock()
+
+	// A guest saved to a file runs on unless the container is to end.
+	kind := parkStops
+	if request.File != "" && !request.Stop {
+		kind = parkRunsOn
+	}
+	return p.conversation.park(parkTimeout, kind)
 }
 
 // serveSnapshot is the snapshot on the page's server: a page that was
@@ -421,37 +553,77 @@ func (p *parking) serveSnapshot(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, errSnapshotState.Error(), http.StatusNotFound)
 			return
 		}
-		p.mu.Lock()
-		encoding := p.encoding
-		p.mu.Unlock()
-		if encoding != "" {
-			w.Header().Set(headerContentEncoding, encoding)
-		}
-		http.ServeFile(w, r, p.path)
+		p.serveGuest(w, r)
 
 	default:
 		http.Error(w, "the snapshot is stored with PUT and fetched with GET", http.StatusMethodNotAllowed)
 	}
 }
 
-// store writes a snapshot to its file, replacing the file in one step
-// so that a snapshot half written is never one a page is given, and
-// remembers the content encoding the bytes are under.
+// serveGuest answers a page that resumes with the guest's bytes, under
+// the encoding they were stored in, so the page's browser undoes it:
+// from the snapshot file the container was started on, or from the
+// container's own snapshot.
+func (p *parking) serveGuest(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	started := p.started
+	encoding := p.encoding
+	p.mu.Unlock()
+
+	if started != nil {
+		encoding = started.Header.Encoding
+	}
+	if encoding != "" {
+		w.Header().Set(headerContentEncoding, encoding)
+	}
+	if started != nil {
+		http.ServeContent(w, r, "", time.Time{}, started.Guest())
+		return
+	}
+	http.ServeFile(w, r, p.own)
+}
+
+// store writes the guest a page saved: to the snapshot file the park in
+// progress names, or to the container's own snapshot. Either file takes
+// its name only once it is whole.
 func (p *parking) store(body io.Reader, encoding string) error {
-	temporary := p.path + temporarySuffix
-	file, err := os.OpenFile(temporary, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, snapshotMode)
+	p.mu.Lock()
+	file := p.file
+	p.mu.Unlock()
+
+	// A snapshot file of the user's, with the container's plan in front
+	// of the guest.
+	if file != "" {
+		header := p.describe()
+		header.Encoding = encoding
+		written, err := snapshot.Create(file, header, body)
+		if err != nil {
+			return err
+		}
+		p.logf("guest saved to %s: %d bytes %s", file, written, encoding)
+		return nil
+	}
+
+	// The container's own snapshot: the guest's bytes alone, with the
+	// encoding remembered.
+	if err := os.MkdirAll(filepath.Dir(p.own), parkedDirMode); err != nil {
+		return err
+	}
+	temporary := p.own + temporarySuffix
+	out, err := os.OpenFile(temporary, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, snapshotMode)
 	if err != nil {
 		return err
 	}
-	written, err := io.Copy(file, body)
-	if closeErr := file.Close(); err == nil {
+	written, err := io.Copy(out, body)
+	if closeErr := out.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		os.Remove(temporary)
 		return err
 	}
-	if err := os.Rename(temporary, p.path); err != nil {
+	if err := os.Rename(temporary, p.own); err != nil {
+		os.Remove(temporary)
 		return err
 	}
 	p.mu.Lock()
@@ -461,41 +633,37 @@ func (p *parking) store(body io.Reader, encoding string) error {
 	return nil
 }
 
-// gzipMagic starts every gzip stream: a snapshot file under it is
-// served under the gzip content encoding, as the page stored it.
-var gzipMagic = []byte{0x1f, 0x8b}
-
-// restoreFrom starts the container parked on a snapshot written
-// elsewhere (`tabc run --restore`): the file is copied in as this
-// container's snapshot, and the first page to connect resumes it.
-func (p *parking) restoreFrom(file string) error {
-	in, err := os.Open(file)
+// startOn starts the container parked on a snapshot file (`tabc
+// restore`): the first page to connect resumes the guest in the file.
+func (p *parking) startOn(file string) error {
+	opened, err := snapshot.Open(file)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-	head := make([]byte, len(gzipMagic))
-	n, _ := io.ReadFull(in, head)
-	if _, err := in.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	encoding := ""
-	if bytes.Equal(head[:n], gzipMagic) {
-		encoding = encodingGzip
-	}
-	if err := p.store(in, encoding); err != nil {
-		return err
-	}
+	p.mu.Lock()
+	p.started = opened
+	p.mu.Unlock()
+
 	p.conversation.mu.Lock()
 	p.conversation.setPhase(phaseParked)
 	p.conversation.mu.Unlock()
 	return nil
 }
 
-// discard removes the snapshot, which is stale from the moment a page
-// has resumed from it: the guest has run on.
+// discard forgets the snapshot a page resumed from, which is stale from
+// that moment: the guest has run on. The container's own snapshot is
+// removed. A snapshot file the container was started on is closed and
+// left where it is.
 func (p *parking) discard() {
-	if err := os.Remove(p.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	p.mu.Lock()
+	started := p.started
+	p.started = nil
+	p.mu.Unlock()
+	if started != nil {
+		started.Close()
+	}
+
+	if err := os.Remove(p.own); err != nil && !errors.Is(err, os.ErrNotExist) {
 		p.logf("removing the snapshot: %v", err)
 	}
 }
@@ -507,11 +675,15 @@ type ParkResult struct {
 	Stats Stats
 }
 
-// Park asks the supervisor listening at path to park the container: the
-// page saves the guest, the supervisor keeps the snapshot, and the next
-// browser to open the container's address resumes the guest.
-func Park(path string) (ParkResult, error) {
+// Park asks the supervisor listening at path to save the container's
+// guest as request says: between pages, or to a snapshot file.
+func Park(path string, request ParkRequest) (ParkResult, error) {
 	var result ParkResult
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return result, err
+	}
+
 	connection, err := dialControl(path)
 	if err != nil {
 		return result, err
@@ -519,7 +691,8 @@ func Park(path string) (ParkResult, error) {
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(parkTimeout + controlTimeout))
 
-	if _, err := fmt.Fprintln(connection, requestPark); err != nil {
+	// The request's line, then the request.
+	if _, err := fmt.Fprintf(connection, "%s\n%s\n", requestPark, encoded); err != nil {
 		return result, err
 	}
 	reader := bufio.NewReader(connection)

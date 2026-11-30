@@ -863,48 +863,62 @@ async function followPipes(program, incoming) {
   return statusOf(await program.ended);
 }
 
+// Send a saved guest to the supervisor, which was asked to park the
+// container, and fill stats with how long each step took, in
+// milliseconds, and the snapshot's size. `asked` is when the save
+// began, and `signal`, if there is one, gives the sending up.
+async function storeSnapshot(snapshot, asked, stats, signal) {
+  const saved = performance.now();
+  const bytes = encodeSnapshot(snapshot);
+  const encoded = performance.now();
+
+  // Compressed for a supervisor that is far away. The supervisor is
+  // told the encoding, and serves the snapshot under the same one, so
+  // the next page's browser undoes the compression.
+  let body = bytes;
+  const headers = {};
+  if (!OWN_MACHINE.includes(location.hostname)) {
+    const packed = new Blob([bytes]).stream().pipeThrough(new CompressionStream(SNAPSHOT_ENCODING));
+    body = new Uint8Array(await new Response(packed).arrayBuffer());
+    headers[ENCODING_HEADER] = SNAPSHOT_ENCODING;
+  }
+  const compressed = performance.now();
+
+  const response = await fetch(SNAPSHOT_URL, { method: "PUT", body, headers, signal });
+  if (!response.ok) {
+    throw new Error(`the supervisor did not take the snapshot: ${response.status}`);
+  }
+  stats.snapshotMs = saved - asked;
+  stats.encodeMs = encoded - saved;
+  stats.compressMs = compressed - encoded;
+  stats.storeMs = performance.now() - compressed;
+  stats.bytes = bytes.length;
+  stats.storedBytes = body.length;
+  stats.freeBytes = snapshot.freeBytes ?? 0;
+}
+
+// Save the guest for the supervisor and let the guest run on: the guest
+// stops only for as long as the copy of its memory takes. Resolves with
+// the numbers of storeSnapshot.
+async function saveAndRunOn(vm) {
+  const asked = performance.now();
+  const stats = {};
+  await storeSnapshot(await vm.snapshot({}), asked, stats);
+  return stats;
+}
+
 // Save the guest for the supervisor, which was asked to park the
 // container, and stop it. The guest waits at the point the snapshot was
 // taken while the snapshot is stored, and stops for good only once the
 // supervisor has it; a snapshot that cannot be stored is given up and
-// the guest runs on, which is the rejection. Resolves with how long each
-// step took, in milliseconds, and the snapshot's size.
+// the guest runs on, which is the rejection. Resolves with the numbers
+// of storeSnapshot.
 async function park(vm) {
   const asked = performance.now();
   const stats = {};
   await vm.snapshot({
     commitTimeoutMs: PARK_STORE_TIMEOUT_MS,
-    commit: async (snapshot, signal) => {
-      const saved = performance.now();
-      const bytes = encodeSnapshot(snapshot);
-      const encoded = performance.now();
-
-      // Compressed for a supervisor that is far away. The supervisor is
-      // told the encoding, and serves the snapshot under the same one,
-      // so the next page's browser undoes the compression.
-      let body = bytes;
-      const headers = {};
-      if (!OWN_MACHINE.includes(location.hostname)) {
-        const packed = new Blob([bytes])
-          .stream()
-          .pipeThrough(new CompressionStream(SNAPSHOT_ENCODING));
-        body = new Uint8Array(await new Response(packed).arrayBuffer());
-        headers[ENCODING_HEADER] = SNAPSHOT_ENCODING;
-      }
-      const compressed = performance.now();
-
-      const response = await fetch(SNAPSHOT_URL, { method: "PUT", body, headers, signal });
-      if (!response.ok) {
-        throw new Error(`the supervisor did not take the snapshot: ${response.status}`);
-      }
-      stats.snapshotMs = saved - asked;
-      stats.encodeMs = encoded - saved;
-      stats.compressMs = compressed - encoded;
-      stats.storeMs = performance.now() - compressed;
-      stats.bytes = bytes.length;
-      stats.storedBytes = body.length;
-      stats.freeBytes = snapshot.freeBytes ?? 0;
-    },
+    commit: (snapshot, signal) => storeSnapshot(snapshot, asked, stats, signal),
   });
   return stats;
 }
@@ -1007,6 +1021,18 @@ async function main() {
         );
         return;
       }
+      if (t === FromSupervisor.PARK && request.keep === true) {
+        // Saved to a file of the user's, and the guest runs on: the
+        // supervisor is told as soon as the snapshot is stored.
+        setStatus(State.RUNNING, "saving");
+        saveAndRunOn(guest)
+          .then(
+            (stats) => tell(ToSupervisor.PARKED, { stats }),
+            (error) => tell(ToSupervisor.PARK_FAILED, { message: String(error?.message ?? error) }),
+          )
+          .finally(() => setStatus(State.RUNNING, "running"));
+        return;
+      }
       if (t === FromSupervisor.PARK) {
         // A guest that cannot be saved runs on, and the supervisor is
         // told why.
@@ -1065,7 +1091,10 @@ async function main() {
   // all on one shared memory. A page that is not cross-origin isolated
   // has no shared memory, and its guest gets one CPU.
   const shared = globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === "function";
-  const cpus = shared ? config.cpus : SINGLE_CPU;
+  // A guest that is resumed has the CPUs it was saved with, whatever
+  // this container's plan or this machine would have given a new one:
+  // every task in it resumes on the CPU it ran on.
+  const cpus = resuming ? (parked.snapshot.cpus ?? SINGLE_CPU) : shared ? config.cpus : SINGLE_CPU;
 
   // The log's timestamps are how a start-up's time is accounted for.
   tell(ToSupervisor.LOG, {

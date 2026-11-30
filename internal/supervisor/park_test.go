@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/fzakaria/tabc/internal/snapshot"
 )
 
 // testWait is how long a test waits for something the supervisor's side
@@ -132,7 +135,7 @@ func isGone(conversation *session) bool {
 func parkOutcomeOf(conversation *session) <-chan error {
 	outcome := make(chan error, 1)
 	go func() {
-		_, err := conversation.park(testWait)
+		_, err := conversation.park(testWait, parkStops)
 		outcome <- err
 	}()
 	return outcome
@@ -262,7 +265,10 @@ func TestFailedResumeStaysParked(t *testing.T) {
 	container := newParkedContainer(t)
 	conversation := container.conversation
 
+	// The first page boots the guest, and then parks it.
 	first, _ := container.openPage(t)
+	say(t, first, pageMessage{Type: fromPageReady})
+	<-conversation.ready
 	parked := parkOutcomeOf(conversation)
 	readPageMessage(t, first)
 	say(t, first, pageMessage{Type: fromPageParked})
@@ -391,25 +397,48 @@ func TestSnapshotEncodingKept(t *testing.T) {
 	}
 }
 
-// TestRestoreFromFile checks a container started on a snapshot file
-// (`tabc run --restore`): it is parked before any page, its first page
-// is told to restore, the snapshot is served under the encoding its
-// bytes are in, and the guest counts as up once the page has resumed.
-func TestRestoreFromFile(t *testing.T) {
+// snapshotFileOf writes a snapshot file holding a guest's bytes under an
+// encoding, in a directory of the test's own, and returns the file's
+// path.
+func snapshotFileOf(t *testing.T, guest []byte, encoding string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "warm.snap")
+	header := snapshot.Header{Name: "db", Encoding: encoding}
+	if _, err := snapshot.Create(file, header, bytes.NewReader(guest)); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// TestStartOnSnapshotFile checks a container started on a snapshot file
+// (`tabc restore`): it is parked before any page, its first page is
+// told to restore and is served the guest out of the file, under the
+// encoding the file says, the guest counts as up once the page has
+// resumed, and the file is still there afterwards, as it was. Each case
+// is a file with the guest stored one way.
+func TestStartOnSnapshotFile(t *testing.T) {
 	plain := []byte("a guest parked in another container")
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
 	writer.Write(plain)
 	writer.Close()
 
-	for name, stored := range map[string][]byte{"plain": plain, "gzip": compressed.Bytes()} {
+	cases := map[string]struct {
+		stored   []byte
+		encoding string
+	}{
+		"plain": {stored: plain},
+		"gzip":  {stored: compressed.Bytes(), encoding: encodingGzip},
+	}
+	for name, stored := range cases {
 		t.Run(name, func(t *testing.T) {
 			container := newParkedContainer(t)
-			file := filepath.Join(t.TempDir(), "warm.snap")
-			if err := os.WriteFile(file, stored, 0o600); err != nil {
+			file := snapshotFileOf(t, stored.stored, stored.encoding)
+			before, err := os.ReadFile(file)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if err := container.store.restoreFrom(file); err != nil {
+			if err := container.store.startOn(file); err != nil {
 				t.Fatal(err)
 			}
 			if !container.conversation.inPhase(phaseParked) {
@@ -437,6 +466,170 @@ func TestRestoreFromFile(t *testing.T) {
 				t.Fatal("the guest never counted as up")
 			}
 			waitPhase(t, container.conversation, phaseLive)
+
+			// The file is the user's: served from, and left alone.
+			container.store.discard()
+			after, err := os.ReadFile(file)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Errorf("the snapshot file was changed or removed: %v", err)
+			}
+		})
+	}
+}
+
+// TestStartOnOtherFile checks that a container is not started on a file
+// that is not a snapshot file: the supervisor says so at once, before
+// any page is asked to resume it. The file holds other bytes.
+func TestStartOnOtherFile(t *testing.T) {
+	container := newParkedContainer(t)
+	file := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(file, []byte("not a snapshot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := container.store.startOn(file); !errors.Is(err, snapshot.ErrNotSnapshot) {
+		t.Errorf("startOn = %v, want ErrNotSnapshot", err)
+	}
+}
+
+// TestFailedFirstResumeFails checks that a container started on a
+// snapshot file fails when its first page cannot resume the guest: no
+// page was ever the container, so the page's error is told to whoever
+// started the container, and nothing waits for a second page. A
+// WebSocket client stands in for the page.
+func TestFailedFirstResumeFails(t *testing.T) {
+	container := newParkedContainer(t)
+	if err := container.store.startOn(snapshotFileOf(t, []byte("a guest"), "")); err != nil {
+		t.Fatal(err)
+	}
+	// The supervisor lets go of the file when the container ends, which
+	// has to come before the file's directory is removed: Windows does
+	// not remove a file that is open.
+	t.Cleanup(container.store.discard)
+
+	page, welcome := container.openPage(t)
+	if !welcome.Restore {
+		t.Fatal("the first page was not told to restore")
+	}
+	say(t, page, pageMessage{Type: fromPageError, Message: "the snapshot is of another kernel"})
+
+	select {
+	case message := <-container.conversation.failed:
+		if !strings.Contains(message, "another kernel") {
+			t.Errorf("the container failed with %q", message)
+		}
+	case <-time.After(testWait):
+		t.Fatal("a first page that could not resume did not fail the container")
+	}
+}
+
+// requestPark asks the container's parking for a park, as the control
+// request does, and returns a channel with the result.
+func (c *parkedContainer) requestPark(request ParkRequest) <-chan error {
+	outcome := make(chan error, 1)
+	go func() {
+		_, err := c.store.park(request)
+		outcome <- err
+	}()
+	return outcome
+}
+
+// TestParkToFileRunsOn checks `tabc park <id> FILE`: the page is asked
+// to save a guest that is to run on, what the page stores becomes a
+// snapshot file with the container's plan in front of the guest, the
+// page is still the container afterwards, a signal that came meanwhile
+// reaches the page, and the container can be saved again. A WebSocket
+// client stands in for the page.
+func TestParkToFileRunsOn(t *testing.T) {
+	container := newParkedContainer(t)
+	container.store.describe = func() snapshot.Header { return snapshot.Header{Name: "db"} }
+	page, _ := container.openPage(t)
+	file := filepath.Join(t.TempDir(), "warm.snap")
+
+	for _, guest := range []string{"the guest, first", "the guest, later"} {
+		saved := container.requestPark(ParkRequest{File: file})
+		if asked := readPageMessage(t, page); asked.Type != toPagePark || !asked.Keep {
+			t.Fatalf("the page was asked %+v, not to save a guest that runs on", asked)
+		}
+		if !container.conversation.holdSignal("TERM") {
+			t.Fatal("a signal during the save was not held")
+		}
+		if status := container.storeSnapshot(t, []byte(guest), encodingGzip); status != http.StatusNoContent {
+			t.Fatalf("storing the snapshot answered %d", status)
+		}
+		say(t, page, pageMessage{Type: fromPageParked})
+		if err := <-saved; err != nil {
+			t.Fatalf("park: %v", err)
+		}
+
+		// The page is the container still, and takes the held signal.
+		if !container.conversation.inPhase(phaseLive) || isGone(container.conversation) {
+			t.Fatal("the container did not run on")
+		}
+		if sent := readPageMessage(t, page); sent.Type != toPageKill || sent.Signal != "TERM" {
+			t.Errorf("after the save the page was sent %+v, not the held signal", sent)
+		}
+
+		// The file is a snapshot file of this container.
+		opened, err := snapshot.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, _ := io.ReadAll(opened.Guest())
+		opened.Close()
+		if opened.Header.Name != "db" || opened.Header.Encoding != encodingGzip || string(stored) != guest {
+			t.Errorf("the file holds %+v and %q", opened.Header, stored)
+		}
+	}
+}
+
+// TestParkToFileAndStop checks `tabc park --stop <id> FILE`: the page
+// is asked to save a guest that stops, and is let go once the guest is
+// in the file. The supervisor's loop is told to end the container by
+// the control request's handler, which this test does not run.
+func TestParkToFileAndStop(t *testing.T) {
+	container := newParkedContainer(t)
+	page, _ := container.openPage(t)
+	file := filepath.Join(t.TempDir(), "asleep.snap")
+
+	saved := container.requestPark(ParkRequest{File: file, Stop: true})
+	if asked := readPageMessage(t, page); asked.Type != toPagePark || asked.Keep {
+		t.Fatalf("the page was asked %+v, not to save a guest that stops", asked)
+	}
+	container.storeSnapshot(t, []byte("the guest"), "")
+	say(t, page, pageMessage{Type: fromPageParked})
+	if err := <-saved; err != nil {
+		t.Fatalf("park: %v", err)
+	}
+	waitPhase(t, container.conversation, phaseParked)
+	if _, err := snapshot.ReadHeader(file); err != nil {
+		t.Errorf("the file is not a snapshot file: %v", err)
+	}
+}
+
+// TestParkRequestsRefused checks the park requests refused before the
+// page is asked anything: a container whose program is not running, a
+// stop with no file to save the guest to, and a move between pages of
+// a container in tabc's own browser, whose page nothing else can open.
+func TestParkRequestsRefused(t *testing.T) {
+	cases := map[string]struct {
+		request  ParkRequest
+		headless bool
+		stopped  bool
+		want     error
+	}{
+		"not running":     {request: ParkRequest{File: "x"}, stopped: true, want: errNotRunning},
+		"stop, no file":   {request: ParkRequest{Stop: true}, want: errStopNeedsFile},
+		"headless, moved": {request: ParkRequest{}, headless: true, want: errHeadlessMove},
+	}
+	for name, refused := range cases {
+		t.Run(name, func(t *testing.T) {
+			container := newParkedContainer(t)
+			container.store.headless = refused.headless
+			container.store.running = func() bool { return !refused.stopped }
+			container.openPage(t)
+			if _, err := container.store.park(refused.request); !errors.Is(err, refused.want) {
+				t.Errorf("park = %v, want %v", err, refused.want)
+			}
 		})
 	}
 }
