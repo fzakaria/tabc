@@ -1,0 +1,100 @@
+diff --git a/dist/_chunks/core.mjs b/dist/_chunks/core.mjs
+index 8427e83..d7633d4 100644
+--- a/dist/_chunks/core.mjs
++++ b/dist/_chunks/core.mjs
+@@ -1501,6 +1501,8 @@ const TTY_FEATURE_PIPES = 1;
+ const TTY_FEATURE_CONNECT = 2;
+ const TTY_FEATURE_USER = 4;
+ const TTY_FEATURE_DETACH = 8;
++const TTY_FEATURE_PIPE_DETACH = 16;
++const TTY_NO_PTS = 4294967295;
+ const TTY_DETACH_TIMEOUT = 6e4;
+ const TTY_SIGNALS = [
+ 	"HUP",
+@@ -1614,7 +1616,7 @@ function encodeTtyOpen(opts) {
+ 		opt(7 | (u === "" || u === "root" || u === "0" ? 0 : 128), enc.encode(u));
+ 	}
+ 	if (opts.detach) {
+-		if (opts.pipes || opts.connect !== void 0) throw new RangeError("kwtty: only a session on a pty can be detachable");
++		if (opts.connect !== void 0) throw new RangeError("kwtty: a connection to a port cannot be detachable");
+ 		const t = opts.detach.timeout ?? 0;
+ 		if (!Number.isInteger(t) || t < 0 || t > 4294967295) throw new RangeError(`kwtty: detachTimeout ${t} is not an integer number of ms from 0 to 2^32 - 1`);
+ 		const id = sessionIdBytes(opts.detach.id);
+@@ -1920,13 +1922,20 @@ const detachables = /* @__PURE__ */ new WeakMap();
+ function ttySessions(vsock) {
+ 	const set = vsock && detachables.get(vsock);
+ 	if (!set) return [];
+-	return [...set].filter((s) => s.live).map((s) => ({
++	return [...set].filter((s) => s.live).map((s) => s instanceof PipeSession ? {
++		id: s.sessionId,
++		pid: s.pid,
++		pts: TTY_NO_PTS,
++		cols: 0,
++		rows: 0,
++		pipes: true
++	} : {
+ 		id: s.sessionId,
+ 		pid: s.pid,
+ 		pts: s.pts,
+ 		cols: s.cols,
+ 		rows: s.rows
+-	}));
++	});
+ }
+ var PtySession = class extends Session$1 {
+ 	pts;
+@@ -1975,10 +1984,23 @@ var PipeSession = class extends Session$1 {
+ 	stdin;
+ 	stdout;
+ 	stderr;
+-	constructor(conn, reader, writer, parser, opened) {
++	sessionId;
++	live = true;
++	constructor(conn, reader, writer, parser, opened, vsock, sessionId) {
+ 		super(conn, reader, writer, parser, opened);
+ 		this.stdout = this.stream(2);
+ 		this.stderr = this.stream(8);
++		this.sessionId = sessionId;
++		if (sessionId !== void 0) {
++			let set = detachables.get(vsock);
++			if (!set) detachables.set(vsock, set = /* @__PURE__ */ new Set());
++			set.add(this);
++			const gone = () => {
++				this.live = false;
++				set.delete(this);
++			};
++			this.ended.then(gone, gone);
++		}
+ 		const eof = () => this.done ? Promise.resolve() : this.send(encodeTtyFrame(7)).catch(() => {});
+ 		this.stdin = new WritableStream({
+ 			write: (chunk) => this.sendData(chunk),
+@@ -2156,18 +2178,26 @@ async function attachPty(vsock, session, opts = {}) {
+ 		}
+ 		throw e;
+ 	}
++	if (saved?.pipes) return new PipeSession(s.conn, s.reader, s.writer, s.parser, s.opened, vsock, id);
+ 	return new PtySession(s.conn, s.reader, s.writer, s.parser, s.opened, size, vsock, id);
+ }
+ async function spawnSubprocess(vsock, file, args = [], opts = {}) {
++	const { detachable, detachTimeout, ...rest } = opts;
++	const detach = detachable ? {
++		id: newSessionId(),
++		timeout: detachTimeout
++	} : void 0;
+ 	const s = await openSession(vsock, encodeTtyOpen({
+-		...opts,
++		...rest,
+ 		cols: 0,
+ 		rows: 0,
+ 		file,
+ 		args,
+-		pipes: true
++		pipes: true,
++		detach
+ 	}), opts);
+-	return new PipeSession(s.conn, s.reader, s.writer, s.parser, s.opened);
++	const id = detach && s.opened.features & TTY_FEATURE_PIPE_DETACH ? detach.id : void 0;
++	return new PipeSession(s.conn, s.reader, s.writer, s.parser, s.opened, vsock, id);
+ }
+ async function execSubprocess(vsock, file, args = [], opts = {}) {
+ 	const { input, encoding = "utf8", maxBuffer = DEFAULT_MAX_BUFFER, ...spawnOpts } = opts;

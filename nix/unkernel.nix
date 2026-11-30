@@ -16,6 +16,76 @@ let
     sha256 = "1zbdq51gc22bz8ckpsjm1naaysjn4hzf6kbiy9n36qb9qmvyrghf";
   };
 
+  # PATCHED: remove `source`, `kwbox`, both patches under ./unkernel and
+  # replace-kwbox.mjs once unkernel keeps a program on pipes through a
+  # snapshot restore: https://github.com/pithings/unkernel/issues/102
+  #
+  # unkernel keeps a program through a restore only when the program is
+  # on a terminal. A container without `-t` runs its program on three
+  # pipes, and a restore would hang that program up, so tabc could park
+  # no container but one with a terminal. The two patches give pipe
+  # sessions what terminal sessions have:
+  #
+  #   kwtty-pipe-detach.patch  the guest's side, in kwtty, the program
+  #                            that relays a session to the host. kwtty
+  #                            is part of kwbox, a file of the base
+  #                            system the kernel bundle carries.
+  #   sdk-pipe-detach.patch    the host's side, in the SDK's built
+  #                            JavaScript: spawn() takes `detachable`
+  #                            for pipes, a snapshot lists the session
+  #                            and attach() takes the session over.
+  #
+  # The kernel is not rebuilt. kwbox is built from unkernel's source at
+  # the commit the npm package was built from, as unkernel's own
+  # guest/base/build.sh builds it, and replace-kwbox.mjs puts that one
+  # file into the base system of both kernels.
+  source = pkgs.fetchFromGitHub {
+    owner = "pithings";
+    repo = "unkernel";
+    # The commit `version` ends in.
+    rev = "df6d726178d9f37b141a8f3af5f355cc36590f67";
+    hash = "sha256-ucqfmQkkixeo9bXhPi43hRvajK25LvwZp9L0pxNwbFY=";
+  };
+
+  # The guest tools unkernel links into kwbox, each with its main
+  # renamed, and the flags unkernel compiles guest programs with: a
+  # static aarch64 musl program, whatever the host is.
+  kwboxTools = [
+    "kwvsock"
+    "kwshm"
+    "kwtty"
+    "kw9p"
+    "kwwasi"
+    "kwcmd"
+  ];
+  guestCc = "zig cc -target aarch64-linux-musl -mcpu=generic -static -O2 -s -ffile-prefix-map=$PWD/=";
+
+  kwbox =
+    pkgs.runCommand "tabc-unkernel-kwbox-${version}"
+      {
+        nativeBuildInputs = [ pkgs.zig ];
+      }
+      ''
+        cp -r ${source}/guest/src guest-src
+        chmod -R u+w guest-src
+        mkdir -p guest gl/bridge obj
+        mv guest-src guest/src
+        cp ${source}/gl/bridge/vtest-bridge.c gl/bridge/
+        patch -p1 < ${./unkernel/kwtty-pipe-detach.patch}
+
+        # zig keeps what it compiles, the C library included, in a
+        # cache, which has to be somewhere the build can write.
+        export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache
+        export ZIG_LOCAL_CACHE_DIR=$TMPDIR/zig-cache
+
+        for tool in ${toString kwboxTools}; do
+          ${guestCc} -c -Dmain=''${tool}_main -o obj/$tool.o guest/src/$tool.c
+        done
+        ${guestCc} -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main \
+          -o obj/vtest-bridge.o gl/bridge/vtest-bridge.c
+        ${guestCc} -o $out guest/src/kwbox.c obj/*.o
+      '';
+
   # The package carries the one-CPU kernel, and the several-CPU kernel
   # as a binary difference from the one-CPU kernel. The SDK applies the
   # difference in the page at every boot, which takes about 150 ms.
@@ -43,11 +113,19 @@ pkgs.runCommand "tabc-unkernel-${version}"
     mkdir -p unpack $out/_chunks
     tar -xzf ${tarball} -C unpack
 
+    # PATCHED: the host's side of pipe sessions that survive a restore.
+    patch -p1 -d unpack/package < ${./unkernel/sdk-pipe-detach.patch}
+
     cp unpack/package/dist/web.mjs $out/web.mjs
     cp unpack/package/dist/_chunks/core.mjs $out/_chunks/core.mjs
-    cp unpack/package/dist/unkernel.wasm $out/unkernel.wasm
 
-    node ${deriveSmp} "$out/_chunks/core.mjs" "$out/unkernel.wasm" "$out/unkernel-smp.wasm"
+    # The several-CPU kernel is made from the bundle as the package
+    # carries it: the difference is against those bytes.
+    node ${deriveSmp} "$out/_chunks/core.mjs" unpack/package/dist/unkernel.wasm unkernel-smp.wasm
+
+    # PATCHED: the guest's side, into the base system of each kernel.
+    node ${./unkernel/replace-kwbox.mjs} unpack/package/dist/unkernel.wasm ${kwbox} $out/unkernel.wasm
+    node ${./unkernel/replace-kwbox.mjs} unkernel-smp.wasm ${kwbox} $out/unkernel-smp.wasm
 
     # The kernel is GPL-2.0 and the SDK MIT; both licenses and the notices
     # of what the package carries travel with the files.
