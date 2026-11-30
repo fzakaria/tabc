@@ -12,7 +12,7 @@
 // A container in a browser somebody brought can be moved to another
 // tab (park.go):
 //
-//	tabc park <id>
+//	tabc park <id> [file]
 //
 // and with no engine at all, tabc pulls an image and runs it:
 //

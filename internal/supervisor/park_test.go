@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -388,6 +389,56 @@ func TestSnapshotEncodingKept(t *testing.T) {
 	served.Body.Close()
 	if !bytes.Equal(body, plain) {
 		t.Errorf("the next page read %q", body)
+	}
+}
+
+// TestRestoreFromFile checks a container started on a snapshot file
+// (`tabc run --restore`): it is parked before any page, its first page
+// is told to restore, the snapshot is served under the encoding its
+// bytes are in, and the guest counts as up once the page has resumed.
+func TestRestoreFromFile(t *testing.T) {
+	plain := []byte("a guest parked in another container")
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	writer.Write(plain)
+	writer.Close()
+
+	for name, stored := range map[string][]byte{"plain": plain, "gzip": compressed.Bytes()} {
+		t.Run(name, func(t *testing.T) {
+			container := newParkedContainer(t)
+			file := filepath.Join(t.TempDir(), "warm.snap")
+			if err := os.WriteFile(file, stored, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := container.store.restoreFrom(file); err != nil {
+				t.Fatal(err)
+			}
+			if !container.conversation.inPhase(phaseParked) {
+				t.Fatal("not parked on the file")
+			}
+
+			page, welcome := container.openPage(t)
+			if welcome.Type != toPageWelcome || !welcome.Restore {
+				t.Fatalf("the first page was sent %+v, not a welcome to restore", welcome)
+			}
+			served, err := http.Get(container.server.URL + "/" + routeSnapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(served.Body)
+			served.Body.Close()
+			if !bytes.Equal(body, plain) {
+				t.Errorf("the page read %q", body)
+			}
+
+			say(t, page, pageMessage{Type: fromPageResumed})
+			select {
+			case <-container.conversation.ready:
+			case <-time.After(testWait):
+				t.Fatal("the guest never counted as up")
+			}
+			waitPhase(t, container.conversation, phaseLive)
+		})
 	}
 }
 
