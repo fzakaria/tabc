@@ -269,6 +269,12 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 	move.running = second.running.Load
 	conversation.onResumed = move.discard
 	defer move.discard()
+	if planned.Restore != "" {
+		if err := move.restoreFrom(planned.Restore); err != nil {
+			return 0, fmt.Errorf("restoring %s: %w", planned.Restore, err)
+		}
+		logger.Printf("parked on %s: the first page resumes it", planned.Restore)
+	}
 	pages := &server{
 		token: token,
 		share: options.Share,

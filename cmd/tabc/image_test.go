@@ -222,10 +222,11 @@ func TestParseCPUs(t *testing.T) {
 	}
 }
 
-// TestParseImageRunMovable checks the flag that lets a container be
-// parked: read when a browser someone brings is to load the page, and
-// refused with tabc's own browser, whose page nothing else can open.
-// Each case parses one command line.
+// TestParseImageRunMovable checks the flags that let a container be
+// parked: --movable with a browser someone brings or with tabc's own
+// (whose guest leaves as a file), and --restore, which is movable too
+// and keeps its snapshot's path absolute. Each case parses one command
+// line.
 func TestParseImageRunMovable(t *testing.T) {
 	parsed, err := parseImageRun([]string{"--link", "--movable", "alpine", "true"})
 	if err != nil {
@@ -235,7 +236,16 @@ func TestParseImageRunMovable(t *testing.T) {
 		t.Errorf("parsed %+v", parsed)
 	}
 
-	if _, err := parseImageRun([]string{"--movable", "alpine", "true"}); err == nil {
-		t.Error("--movable was accepted with no browser to move between")
+	headless, err := parseImageRun([]string{"--movable", "alpine", "true"})
+	if err != nil || !headless.movable {
+		t.Errorf("headless --movable: %+v, %v", headless, err)
+	}
+
+	restored, err := parseImageRun([]string{"--restore", "warm.snap", "alpine", "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.movable || !filepath.IsAbs(restored.restore) || filepath.Base(restored.restore) != "warm.snap" {
+		t.Errorf("--restore: %+v", restored)
 	}
 }

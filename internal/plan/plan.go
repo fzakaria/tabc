@@ -109,6 +109,10 @@ type Plan struct {
 	// output arrives with its output, and the end of its input does not
 	// reach it.
 	Movable bool `json:"movable,omitempty"`
+	// Restore is a parked guest's snapshot, a file `tabc park` wrote:
+	// the container starts parked on it, and its first page resumes it
+	// in place of booting.
+	Restore string `json:"restore,omitempty"`
 }
 
 // Network is one tabc network a container is on, and the names other

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,10 @@ const (
 	snapshotFile = "snapshot.bin"
 	snapshotMode = 0o600
 )
+
+// SnapshotFile is the parked guest's file in a container's state
+// directory, for `tabc park` to copy out.
+const SnapshotFile = snapshotFile
 
 // A page may compress the snapshot before storing it, and says so in
 // the request's content encoding. The supervisor keeps the bytes as
@@ -258,6 +263,9 @@ func (s *session) resumed(stats Stats) {
 	s.mu.Unlock()
 
 	s.logf("resumed: %s", stats)
+	// A container started on a snapshot (`--restore`) has no page that
+	// booted: the guest is up once the first page has resumed it.
+	s.readyOnce.Do(func() { close(s.ready) })
 	if s.onResumed != nil {
 		s.onResumed()
 	}
@@ -457,6 +465,37 @@ func (p *parking) store(body io.Reader, encoding string) error {
 	p.encoding = encoding
 	p.mu.Unlock()
 	p.logf("snapshot stored: %d bytes %s", written, encoding)
+	return nil
+}
+
+// gzipMagic starts every gzip stream: a snapshot file under it is
+// served under the gzip content encoding, as the page stored it.
+var gzipMagic = []byte{0x1f, 0x8b}
+
+// restoreFrom starts the container parked on a snapshot written
+// elsewhere (`tabc run --restore`): the file is copied in as this
+// container's snapshot, and the first page to connect resumes it.
+func (p *parking) restoreFrom(file string) error {
+	in, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	head := make([]byte, len(gzipMagic))
+	n, _ := io.ReadFull(in, head)
+	if _, err := in.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	encoding := ""
+	if bytes.Equal(head[:n], gzipMagic) {
+		encoding = encodingGzip
+	}
+	if err := p.store(in, encoding); err != nil {
+		return err
+	}
+	p.conversation.mu.Lock()
+	p.conversation.setPhase(phaseParked)
+	p.conversation.mu.Unlock()
 	return nil
 }
 
