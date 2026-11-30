@@ -17,6 +17,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/fzakaria/tabc/internal/image"
+	"github.com/fzakaria/tabc/internal/netreg"
 	"github.com/fzakaria/tabc/internal/plan"
 	"github.com/fzakaria/tabc/internal/rootfs"
 	"github.com/fzakaria/tabc/internal/runner"
@@ -98,6 +99,12 @@ func parseImageRun(args []string) (imageRun, error) {
 		if !strings.HasPrefix(arg, "-") {
 			parsed.image = arg
 			parsed.command = args[index+1:]
+
+			// An alias is a name on a network, and the flags come in any
+			// order, so only now is every network known.
+			if len(parsed.aliases) > 0 && len(parsed.networks) == 0 {
+				return parsed, errors.New("--network-alias needs --network: an alias is a name on a network")
+			}
 			return parsed, nil
 		}
 
@@ -152,6 +159,12 @@ func parseImageRun(args []string) (imageRun, error) {
 		case "--network-alias":
 			var alias string
 			alias, err = value(name, inline, hasInline)
+			// The registry would leave out a name that cannot be a file
+			// of the registry's, and nothing would ever find the
+			// container by the alias.
+			if err == nil && !netreg.ValidName(alias) {
+				err = fmt.Errorf("invalid network alias %q: a name has no path separator and no leading dot", alias)
+			}
 			parsed.aliases = append(parsed.aliases, alias)
 		case "-p", "--publish":
 			var text string
@@ -188,7 +201,7 @@ func parseImageRun(args []string) (imageRun, error) {
 			return parsed, err
 		}
 	}
-	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--pull] [--name name] [--network network] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] <image> [program...]")
+	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--pull] [--name name] [--network network] [--network-alias name] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] <image> [program...]")
 }
 
 // parsePull reads the words after `pull`: one image.

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/fzakaria/tabc/internal/plan"
@@ -46,6 +47,41 @@ func TestParseImageRunNetworkAlias(t *testing.T) {
 	}
 	if want := []string{"db", "postgres"}; !reflect.DeepEqual(parsed.aliases, want) {
 		t.Errorf("aliases = %q, want %q", parsed.aliases, want)
+	}
+}
+
+// TestParseImageRunNetworkAliasRefused checks the command lines whose
+// alias could never be looked up: one with no network to be a name on,
+// and ones whose alias cannot be a name in a network's registry. Each
+// case parses one command line and expects an error.
+func TestParseImageRunNetworkAliasRefused(t *testing.T) {
+	refused := map[string][]string{
+		"no network":        {"--network-alias", "db", "alpine"},
+		"empty alias":       {"--network", "app", "--network-alias=", "alpine"},
+		"path separator":    {"--network", "app", "--network-alias", "a/b", "alpine"},
+		"leading dot":       {"--network", "app", "--network-alias", ".lock", "alpine"},
+		"network after all": {"--network-alias", "../db", "--network", "app", "alpine"},
+	}
+	for name, args := range refused {
+		t.Run(name, func(t *testing.T) {
+			if parsed, err := parseImageRun(args); err == nil {
+				t.Errorf("parsed %q as aliases %q", args, parsed.aliases)
+			}
+		})
+	}
+
+	// The flags in the other order are the same command line.
+	if _, err := parseImageRun([]string{"--network-alias", "db", "--network", "app", "alpine"}); err != nil {
+		t.Errorf("an alias given before its network: %v", err)
+	}
+}
+
+// TestParseImageRunUsageNamesNetworkAlias checks that the usage a
+// command line with no image is answered with lists --network-alias.
+func TestParseImageRunUsageNamesNetworkAlias(t *testing.T) {
+	_, err := parseImageRun(nil)
+	if err == nil || !strings.Contains(err.Error(), "--network-alias") {
+		t.Errorf("usage = %v", err)
 	}
 }
 

@@ -72,9 +72,11 @@ func Dir(root, network string) string {
 	return filepath.Join(root, dirName, network)
 }
 
-// validName reports whether a network or container name can be a file
-// name: not empty, no path separator, no leading dot.
-func validName(name string) bool {
+// ValidName reports whether a network or container name can be a file
+// name: not empty, no path separator, no leading dot. Register leaves
+// out a container name that is not one, so whoever takes a name from a
+// user checks the name first and says so.
+func ValidName(name string) bool {
 	return name != "" && name == filepath.Base(name) && !strings.HasPrefix(name, ".")
 }
 
@@ -83,7 +85,7 @@ func validName(name string) bool {
 // the address the container was given. A container already on the
 // network keeps its address.
 func Register(root, network, container, relay string, names []string) (files []string, ip string, err error) {
-	if !validName(network) {
+	if !ValidName(network) {
 		return nil, "", fmt.Errorf("invalid network name %q", network)
 	}
 	dir := Dir(root, network)
@@ -108,7 +110,7 @@ func Register(root, network, container, relay string, names []string) (files []s
 	}
 
 	for _, name := range names {
-		if !validName(name) {
+		if !ValidName(name) {
 			continue
 		}
 		entry := Entry{Name: name, Container: container, IP: ip, Relay: relay}
@@ -203,7 +205,7 @@ func read(path string) (Entry, bool) {
 // Lookup returns the entry for a name on any of the networks given,
 // first match first.
 func Lookup(root string, networks []string, name string) (Entry, bool) {
-	if !validName(name) {
+	if !ValidName(name) {
 		return Entry{}, false
 	}
 	for _, network := range networks {
