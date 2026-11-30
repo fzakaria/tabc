@@ -101,6 +101,13 @@ type Plan struct {
 	Browser Browser `json:"browser,omitempty"`
 	Title   string  `json:"title,omitempty"`
 
+	// Image is the image the container was run from, as its user named
+	// the image, and ImageID the hash of that image's configuration:
+	// what a snapshot of the container needs to find the same root file
+	// system again. Empty for a container run from a bundle.
+	Image   string `json:"image,omitempty"`
+	ImageID string `json:"imageID,omitempty"`
+
 	// Restore is a parked guest's snapshot, a file `tabc park` wrote:
 	// the container starts parked on it, and its first page resumes it
 	// in place of booting.
