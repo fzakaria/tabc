@@ -202,5 +202,64 @@ pkgs.runCommand "tabc-e2e"
     tabc --root "$PWD/state" kill long KILL
     wait
 
+    # A guest saved to a file, and a new container started from the
+    # file. The program has no terminal: it counts on its output, says
+    # the same on its error output, and leaves the count in a volume.
+    # The lines a restored container prints are the proof that the
+    # program carried on in its own process: they start one past where
+    # the saved guest stopped, on both outputs, each on its own.
+    echo "park: a guest saved to a file runs on"
+    mkdir -p bundles/counter counted moved
+    ln -s ${bundle}/rootfs bundles/counter/rootfs
+    jq --arg source "$PWD/counted" '
+      .process.args = ["sh", "-c", "i=0; while true; do i=$((i+1)); echo $i; echo e$i >&2; echo $i > /v/count; sleep 0.5; done"]
+      | .mounts = [{destination: "/v", type: "bind", source: $source, options: ["rbind", "rw"]}]
+    ' < ${bundle}/config.json > bundles/counter/config.json
+    { tabc --root "$PWD/state" run --bundle bundles/counter counter < /dev/null > counter.out 2> counter.err || echo $? > counter.status; } &
+    lines() {
+      wc -l < "$1"
+    }
+    until [ "$(lines counter.out)" -ge 3 ]; do
+      sleep 0.1
+    done
+    tabc --root "$PWD/state" park counter "$PWD/running.snap"
+    saved_at=$(lines counter.out)
+    until [ "$(lines counter.out)" -gt "$saved_at" ]; do
+      sleep 0.1
+    done
+    tabc --root "$PWD/state" state counter | jq -e '.status == "running"' > /dev/null
+
+    echo "park: --stop ends the container"
+    tabc --root "$PWD/state" park --stop counter "$PWD/asleep.snap"
+    wait
+    test "$(cat counter.status)" = 137
+    last=$(tail -n 1 counter.out)
+    test "$(tail -n 1 counter.err)" = "e$last"
+
+    echo "restore: the program carries on, in a volume moved to another directory"
+    tabc --root "$PWD/state" restore --name woke -v "$PWD/moved:/v" "$PWD/asleep.snap" < /dev/null > woke.out 2> woke.err &
+    until [ "$(lines woke.out)" -ge 2 ] && [ "$(lines woke.err)" -ge 2 ]; do
+      sleep 0.1
+    done
+    test "$(head -n 1 woke.out)" = "$((last + 1))"
+    test "$(head -n 1 woke.err)" = "e$((last + 1))"
+    test "$(cat counted/count)" = "$last"
+
+    # The volume's root, which the guest had mounted from the other
+    # directory: listed, entered and written to.
+    echo "restore: the moved volume's root"
+    test "$(inside woke ls /v)" = count
+    inside woke sh -c 'cd /v && touch made'
+    test -e moved/made
+    tabc --root "$PWD/state" kill "$(tabc --root "$PWD/state" list | awk '$2 == "woke" { print $1 }')" KILL
+    wait
+
+    echo "restore: a file that is not a snapshot"
+    echo not a snapshot > notes.txt
+    status=0
+    tabc --root "$PWD/state" restore notes.txt < /dev/null 2> refused.txt || status=$?
+    test "$status" != 0
+    grep -q "not a tabc snapshot" refused.txt
+
     touch $out
   ''

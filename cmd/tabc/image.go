@@ -394,14 +394,15 @@ func runImage(args []string) (int, error) {
 	for _, network := range parsed.networks {
 		planned.Networks = append(planned.Networks, plan.Network{Name: network, Names: names})
 	}
-	return launch(id, parsed.name, planned, parsed.terminal, parsed.interactive)
+	return launch("", id, parsed.name, planned, parsed.terminal, parsed.interactive)
 }
 
 // launch runs a planned container under an id and a name, on this
 // command's terminal if the program has one, and returns the program's
 // status. `run` gets here with a plan made from an image, and `restore`
-// with the plan a snapshot file holds.
-func launch(id, name string, planned plan.Plan, terminal, interactive bool) (int, error) {
+// with the plan a snapshot file holds. givenRoot is the directory state
+// is kept under, empty for the default.
+func launch(givenRoot, id, name string, planned plan.Plan, terminal, interactive bool) (int, error) {
 	// A terminal is the one tabc was started on, raw for as long as the
 	// program runs: the guest's terminal does the line editing and the
 	// echo, and every key has to reach the guest as typed.
@@ -432,7 +433,7 @@ func launch(id, name string, planned plan.Plan, terminal, interactive bool) (int
 		input = devNull
 	}
 
-	root := state.Root("")
+	root := state.Root(givenRoot)
 	record := state.Container{ID: id, Name: name, Status: state.Creating, Created: time.Now().UTC()}
 	process, dir, err := runner.Create(record, planned, runner.Launch{
 		Root:  root,

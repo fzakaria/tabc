@@ -130,7 +130,7 @@ func main() {
 		err = park(inv, os.Stdout)
 	case commandRestore:
 		var status int
-		status, err = restoreSnapshot(argumentsAfter(os.Args[1:], commandRestore))
+		status, err = restoreSnapshot(inv.Root, argumentsAfter(os.Args[1:], commandRestore))
 		if err == nil {
 			os.Exit(status)
 		}

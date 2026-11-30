@@ -274,8 +274,9 @@ func findRoot(planned *plan.Plan) error {
 }
 
 // restoreSnapshot starts a new container from a snapshot file and
-// returns the program's status.
-func restoreSnapshot(args []string) (int, error) {
+// returns the program's status. givenRoot is the directory state is
+// kept under, empty for the default.
+func restoreSnapshot(givenRoot string, args []string) (int, error) {
 	parsed, err := parseRestore(args)
 	if err != nil {
 		return 0, err
@@ -300,5 +301,5 @@ func restoreSnapshot(args []string) (int, error) {
 	// The program has a terminal if it had one when the snapshot was
 	// taken, whoever held the terminal's other end then.
 	terminal := planned.Terminal != plan.TerminalNone
-	return launch(id, name, planned, terminal, parsed.interactive)
+	return launch(givenRoot, id, name, planned, terminal, parsed.interactive)
 }
