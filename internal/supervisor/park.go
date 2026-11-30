@@ -139,7 +139,6 @@ var (
 	errParkBusy      = errors.New("the container is already being parked or resumed")
 	errParkTimeout   = errors.New("the page did not park the guest in time")
 	errPageLeft      = errors.New("the page went away while parking, and the container with it")
-	errNotMovable    = errors.New("the container cannot be parked: it was not started with --movable")
 	errNotRunning    = errors.New("the container is not running")
 	errSnapshotState = errors.New("no snapshot is wanted now")
 )
@@ -352,10 +351,7 @@ type parking struct {
 	mu       sync.Mutex
 	encoding string
 
-	// movable says the container's program runs where the guest can keep
-	// it (the plan's Movable), and running whether the program has been
-	// started.
-	movable bool
+	// running says whether the container's program has been started.
 	running func() bool
 }
 
@@ -389,12 +385,9 @@ func (p *parking) handle(connection net.Conn, _ *bufio.Reader, _ []string) {
 	fmt.Fprintln(connection, string(encoded))
 }
 
-// park has the page save the guest, if the container is one that can be
-// saved.
+// park has the page save the guest, if the container's program is
+// running.
 func (p *parking) park() (Stats, error) {
-	if !p.movable {
-		return nil, errNotMovable
-	}
 	if !p.running() {
 		return nil, errNotRunning
 	}

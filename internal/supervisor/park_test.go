@@ -36,7 +36,6 @@ func newParkedContainer(t *testing.T) *parkedContainer {
 	t.Helper()
 	conversation := newSession(io.Discard, io.Discard, t.Logf)
 	store := newParking(conversation, filepath.Join(t.TempDir(), snapshotFile), 1<<20, t.Logf)
-	store.movable = true
 	store.running = func() bool { return true }
 
 	mux := http.NewServeMux()

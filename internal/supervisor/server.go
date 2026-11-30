@@ -61,9 +61,6 @@ type pageConfig struct {
 	Network bool `json:"network"`
 	// MirrorPorts has the page watch which ports the program opens.
 	MirrorPorts bool `json:"mirrorPorts"`
-	// Movable has the page run the program where the guest keeps it
-	// through a snapshot, so the container can be parked (park.go).
-	Movable bool `json:"movable"`
 	// Volumes are where in the guest the page mounts each volume, and
 	// whether read-only.
 	Volumes []pageVolume `json:"volumes"`

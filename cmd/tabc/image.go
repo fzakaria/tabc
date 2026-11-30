@@ -56,7 +56,6 @@ type imageRun struct {
 	pull        bool
 	open        bool
 	link        bool
-	movable     bool
 	restore     string
 	env         []string
 	cwd         string
@@ -107,11 +106,6 @@ func parseImageRun(args []string) (imageRun, error) {
 			if len(parsed.aliases) > 0 && len(parsed.networks) == 0 {
 				return parsed, errors.New("--network-alias needs --network: an alias is a name on a network")
 			}
-
-			// A container moves between browsers that someone brings. The
-			// page of tabc's own browser has no address anyone else can
-			// open: its guest leaves as a file (`tabc park <id> FILE`) and
-			// comes back in a new container (`--restore FILE`).
 			return parsed, nil
 		}
 
@@ -135,11 +129,6 @@ func parseImageRun(args []string) (imageRun, error) {
 			// The same, started by the user opening the address tabc
 			// prints.
 			parsed.link = true
-		case "--movable":
-			// Run the program where the guest can keep it through a
-			// snapshot, so that `tabc park` can move the container to
-			// another tab.
-			parsed.movable = true
 		case "--restore":
 			// Start from a parked guest in place of booting one: the
 			// program goes on from where the snapshot was taken, with
@@ -149,7 +138,6 @@ func parseImageRun(args []string) (imageRun, error) {
 			if file, err = value(name, inline, hasInline); err == nil {
 				parsed.restore, err = filepath.Abs(file)
 			}
-			parsed.movable = true
 		case "--pull":
 			// Ask the registry even for an image the cache has.
 			parsed.pull = true
@@ -223,7 +211,7 @@ func parseImageRun(args []string) (imageRun, error) {
 			return parsed, err
 		}
 	}
-	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--movable] [--restore snapshot] [--pull] [--name name] [--network network] [--network-alias name] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] <image> [program...]")
+	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--restore snapshot] [--pull] [--name name] [--network network] [--network-alias name] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] <image> [program...]")
 }
 
 // parsePull reads the words after `pull`: one image.
@@ -391,7 +379,6 @@ func runImage(args []string) (int, error) {
 		Publish:     parsed.publish,
 		Volumes:     parsed.volumes,
 		Title:       strings.Join(append([]string{parsed.image}, parsed.command...), " "),
-		Movable:     parsed.movable,
 		Restore:     parsed.restore,
 	}
 	if parsed.open {

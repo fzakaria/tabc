@@ -101,14 +101,6 @@ type Plan struct {
 	Browser Browser `json:"browser,omitempty"`
 	Title   string  `json:"title,omitempty"`
 
-	// Movable has the program run where the guest can keep it through a
-	// snapshot, so that the container can be parked and resumed in
-	// another browser tab (`tabc park`). A program with a terminal runs
-	// no differently. A program without one is given a terminal the
-	// guest keeps, in raw mode, in place of its three pipes: its error
-	// output arrives with its output, and the end of its input does not
-	// reach it.
-	Movable bool `json:"movable,omitempty"`
 	// Restore is a parked guest's snapshot, a file `tabc park` wrote:
 	// the container starts parked on it, and its first page resumes it
 	// in place of booting.

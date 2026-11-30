@@ -19,8 +19,7 @@ import (
 // mid-step, and hands the snapshot to the supervisor. The tab can then
 // be closed. The next browser to open the container's address resumes
 // the guest, and the program carries on in the same process with what
-// it had in memory. Only a container started with `tabc run --movable`
-// can be parked.
+// it had in memory.
 //
 // With a file, the snapshot is also copied there, and outlives the
 // container: `tabc run --restore file` starts a new container on it,

@@ -265,7 +265,6 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 	guestMemoryMiB := memoryMiB(planned.MemoryBytes)
 	move := newParking(conversation, filepath.Join(dir, snapshotFile),
 		int64(guestMemoryMiB)*bytesPerMiB+snapshotSlackBytes, logger.Printf)
-	move.movable = planned.Movable
 	move.running = second.running.Load
 	conversation.onResumed = move.discard
 	defer move.discard()
@@ -288,7 +287,6 @@ func run(options Options, dir string, logger *log.Logger, logFile *os.File) (int
 			CPUs:        guestCPUs(planned.CPUs, runtime.NumCPU()),
 			Network:     true,
 			MirrorPorts: options.MirrorPorts,
-			Movable:     planned.Movable,
 			Volumes:     mounted,
 		},
 		spec:     guestSpec,

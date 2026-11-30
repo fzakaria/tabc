@@ -47,9 +47,6 @@ const INIT_NAME = "init";
 const PORTS_FLAG = "--ports";
 // The argument that makes init run a second program in the container.
 const EXEC_FLAG = "--exec";
-// The argument that makes init put the terminal the program is on in
-// raw mode, where the terminal carries bytes as pipes would.
-const RAW_FLAG = "--raw";
 const SPEC_NAME = "spec.json";
 const EXECUTABLE = 0o755;
 
@@ -801,19 +798,13 @@ function statusOf(end) {
 // Follow a program on a terminal session of the guest's, one just
 // spawned or one taken over after a restore, to the program's end. The
 // supervisor's messages become the terminal's input, signals and size.
-async function followTerminal(pty, config, incoming) {
+async function followTerminal(pty, incoming) {
   incoming.onInput = (bytes) => pty.write(bytes);
   // A terminal has no end of input to pass on: its program reads until
   // the program itself ends.
   incoming.onEof = () => {};
   incoming.onKill = (signal) => pty.kill(signal);
-  // A size is the program's business only when the container was given
-  // a terminal. The terminal a movable container's program is on in
-  // place of pipes is nobody's to resize.
   incoming.onResize = (cols, rows) => {
-    if (!config.terminal) {
-      return;
-    }
     pty.resize(cols, rows);
     postMessage({ t: ToPage.RESIZE, cols, rows });
   };
@@ -822,32 +813,38 @@ async function followTerminal(pty, config, incoming) {
   return statusOf(await pty.ended);
 }
 
-// Run the container's program on a terminal. A movable container's
-// terminal session is one the guest keeps when a restore takes the
-// session's connection away, for the next page to take over.
+// Run the container's program on a terminal. The session is detachable:
+// one the guest keeps when a restore takes the session's connection
+// away, for the next page to take over.
 async function runOnTerminal(vm, config, incoming) {
-  // A movable container that was to run on pipes has init make the
-  // terminal raw before the program starts.
-  const args = config.terminal ? [] : [RAW_FLAG];
-  const pty = await vm.spawn(`${BIN_DIR}/${INIT_NAME}`, [...args, `${BIN_DIR}/${SPEC_NAME}`], {
+  const pty = await vm.spawn(`${BIN_DIR}/${INIT_NAME}`, [`${BIN_DIR}/${SPEC_NAME}`], {
     user: "root",
     cwd: "/",
     cols: config.cols,
     rows: config.rows,
     term: config.term,
-    detachable: config.movable,
+    detachable: true,
   });
-  return followTerminal(pty, config, incoming);
+  return followTerminal(pty, incoming);
 }
 
-// Run the container's program on pipes.
+// Run the container's program on pipes, in a session the guest keeps
+// through a restore as it keeps a terminal's (nix/unkernel.nix has the
+// patch to unkernel that makes a pipe session detachable).
 async function runOnPipes(vm, incoming) {
   const program = await vm.spawn(`${BIN_DIR}/${INIT_NAME}`, [`${BIN_DIR}/${SPEC_NAME}`], {
     pty: false,
     user: "root",
     cwd: "/",
+    detachable: true,
   });
+  return followPipes(program, incoming);
+}
 
+// Follow a program on pipes, one just spawned or one taken over after a
+// restore, to the program's end. The supervisor's messages become the
+// program's input, the end of its input and its signals.
+async function followPipes(program, incoming) {
   // Writes are chained so the bytes and the end of input reach the
   // program in the order they arrived.
   const stdin = program.stdin.getWriter();
@@ -1110,16 +1107,18 @@ async function main() {
 
   let running;
   if (resuming) {
-    // The program is in the guest already, on the terminal session the
-    // snapshot lists, which the restore left with no connection. Taking
-    // the session over is all there is to do. The session's earlier
-    // output is not asked for again: the page that parked sent it on.
+    // The program is in the guest already, in the session the snapshot
+    // lists, which the restore left with no connection. Taking the
+    // session over is all there is to do. A terminal's earlier output is
+    // not asked for again: the page that parked sent it on. The
+    // container's program is the only detachable session a page opens,
+    // so the snapshot lists one.
     const restored = performance.now();
     const [session] = parked.snapshot.ttys ?? [];
     if (session === undefined) {
-      throw new Error("the snapshot has no terminal session to take over");
+      throw new Error("the snapshot has no session of the program's to take over");
     }
-    const pty = await vm.attach(session, { replay: false });
+    const program = await vm.attach(session, { replay: false });
     tell(ToSupervisor.RESUMED, {
       stats: {
         ...parked.stats,
@@ -1127,19 +1126,16 @@ async function main() {
         attachMs: performance.now() - restored,
       },
     });
-    running = followTerminal(pty, config, incoming);
+    // The snapshot says which kind of session the program is in, and
+    // the container's plan cannot say otherwise now.
+    running = session.pipes ? followPipes(program, incoming) : followTerminal(program, incoming);
   } else {
     // The guest is up and the image is mounted: the container is
     // created.
     setStatus(State.WAITING, "created");
     tell(ToSupervisor.READY);
     await start;
-    // A movable container's program is always on a terminal session,
-    // which is what the guest keeps through a snapshot.
-    running =
-      config.terminal || config.movable
-        ? runOnTerminal(vm, config, incoming)
-        : runOnPipes(vm, incoming);
+    running = config.terminal ? runOnTerminal(vm, config, incoming) : runOnPipes(vm, incoming);
   }
   setStatus(State.RUNNING, "running");
 
