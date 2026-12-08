@@ -58,6 +58,8 @@ type createRequest struct {
 		PortBindings map[string][]portBinding
 		AutoRemove   bool
 		Memory       int64
+		// Sysctls is `--sysctl`: kernel parameters, name to value.
+		Sysctls map[string]string
 		// NanoCpus is `--cpus`, and CpuQuota of every CpuPeriod the
 		// older way to write the same limit.
 		NanoCpus  int64
@@ -118,6 +120,7 @@ func (request createRequest) spec(name string) (engine.Spec, error) {
 		MemoryBytes: request.HostConfig.Memory,
 		CPUs:        request.cpus(),
 		AutoRemove:  request.HostConfig.AutoRemove,
+		Sysctls:     request.HostConfig.Sysctls,
 		Networks:    map[string][]string{},
 	}
 	if request.Entrypoint != nil {

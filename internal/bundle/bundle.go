@@ -176,6 +176,13 @@ func (b *Bundle) GuestSpec(network Network) guest.Spec {
 		Files:          b.boundFiles(),
 	}
 
+	// The kernel parameters the configuration sets. The guest's kernel
+	// is this container's, so none is refused here: the kernel refuses
+	// one it does not have.
+	if b.Spec.Linux != nil {
+		spec.Sysctls = b.Spec.Linux.Sysctl
+	}
+
 	// A container needs localhost by name whether or not the engine
 	// bound a hosts file, and a host name file to match its host name.
 	if _, bound := spec.Files[hostsPath]; !bound {

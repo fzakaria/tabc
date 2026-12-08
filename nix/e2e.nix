@@ -151,6 +151,29 @@ pkgs.runCommand "tabc-e2e"
     echo "address-space layout randomisation"
     test "$(run aslr cat /proc/sys/kernel/randomize_va_space < /dev/null)" = 2
 
+    # A configuration may set a kernel parameter, one that an engine on
+    # a shared kernel refuses included: the guest's kernel is this
+    # container's alone. The program reads the parameter back. A
+    # parameter the kernel does not have stops the container before the
+    # program runs, with the status of a container that was never set
+    # up and the parameter's name.
+    echo "kernel parameters"
+    mkdir -p bundles/sysctl bundles/sysctl-unknown
+    ln -s ${bundle}/rootfs bundles/sysctl/rootfs
+    ln -s ${bundle}/rootfs bundles/sysctl-unknown/rootfs
+    jq '.process.args = ["cat", "/proc/sys/kernel/randomize_va_space"]
+        | .linux.sysctl = {"kernel.randomize_va_space": "0"}' \
+      < ${bundle}/config.json > bundles/sysctl/config.json
+    test "$(tabc --root "$PWD/state" run --bundle bundles/sysctl sysctl < /dev/null)" = 0
+    jq '.process.args = ["echo", "ran"] | .linux.sysctl = {"kernel.no_such_parameter": "1"}' \
+      < ${bundle}/config.json > bundles/sysctl-unknown/config.json
+    status=0
+    tabc --root "$PWD/state" run --bundle bundles/sysctl-unknown sysctl-unknown \
+      < /dev/null > unknown.out 2> unknown.err || status=$?
+    test "$status" = 125
+    grep -q kernel.no_such_parameter unknown.err
+    test ! -s unknown.out
+
     # A second program in a container that is running. The container's
     # own program leaves a file and waits; each exec is checked the way
     # a container's program was above.

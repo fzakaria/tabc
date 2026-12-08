@@ -89,6 +89,9 @@ type Spec struct {
 	Publish    []plan.Publish
 	Mounts     []Mount
 
+	// Sysctls are kernel parameters to set in the guest, name to value.
+	Sysctls map[string]string
+
 	// Networks are the networks the container is on, each with the
 	// extra names the container goes by there.
 	Networks map[string][]string
@@ -442,6 +445,7 @@ func (e *Engine) plan(c *Container) (plan.Plan, error) {
 		Env:               spec.Env,
 		Cwd:               spec.WorkingDir,
 		User:              spec.User,
+		Sysctls:           spec.Sysctls,
 	}
 	if spec.Tty {
 		overrides.Env = append([]string{envTerm}, overrides.Env...)

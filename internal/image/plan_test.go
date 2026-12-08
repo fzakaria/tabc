@@ -94,6 +94,23 @@ func TestSpecOverrides(t *testing.T) {
 	}
 }
 
+// TestSpecSysctls checks that the kernel parameters given beside an
+// image reach the guest, and that a run with none sets none.
+func TestSpecSysctls(t *testing.T) {
+	config := v1.Config{Cmd: []string{"serve"}}
+
+	wanted := map[string]string{"kernel.randomize_va_space": "0"}
+	spec, err := Spec(config, Overrides{Sysctls: wanted}, fakeTree{})
+	if err != nil || !reflect.DeepEqual(spec.Sysctls, wanted) {
+		t.Errorf("kernel parameters %v, %v", spec.Sysctls, err)
+	}
+
+	spec, err = Spec(config, Overrides{}, fakeTree{})
+	if err != nil || len(spec.Sysctls) != 0 {
+		t.Errorf("a run with no kernel parameters set %v, %v", spec.Sysctls, err)
+	}
+}
+
 // TestResolveUser checks each way an image names its user: by number,
 // by name with the primary group from the passwd file, and with a group
 // by number or by name. The databases are two small files in a fake

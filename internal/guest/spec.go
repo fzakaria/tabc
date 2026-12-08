@@ -32,6 +32,12 @@ type Spec struct {
 	// Hostname is the container's host name, empty to keep the guest's.
 	Hostname string `json:"hostname,omitempty"`
 
+	// Sysctls are kernel parameters init sets before the program
+	// starts, name to value, each name as sysctl(8) writes one:
+	// "kernel.randomize_va_space". The guest's kernel is the container's
+	// alone, so a parameter no namespace holds apart may be set too.
+	Sysctls map[string]string `json:"sysctls,omitempty"`
+
 	// Files are written into the container's root before the program
 	// starts, path to content: the files a container engine binds over
 	// the image, such as /etc/hosts.

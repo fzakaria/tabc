@@ -122,6 +122,9 @@ func main() {
 	if err != nil {
 		fail(exitSetupFailed, err)
 	}
+	if err := applySysctls(filepath.Join(root, sysctlDir), spec.Sysctls); err != nil {
+		fail(exitSetupFailed, err)
+	}
 	if err := writeFiles(root, spec.Files); err != nil {
 		fail(exitSetupFailed, err)
 	}

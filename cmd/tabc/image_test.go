@@ -117,6 +117,28 @@ func TestParseImageRunEntrypoint(t *testing.T) {
 	}
 }
 
+// TestParseImageRunSysctl checks that each --sysctl, in either form,
+// sets one kernel parameter, that a value may hold an equals sign, and
+// that a parameter with no name or no value is refused.
+func TestParseImageRunSysctl(t *testing.T) {
+	parsed, err := parseImageRun([]string{
+		"--sysctl", "kernel.randomize_va_space=0", "--sysctl=kernel.core_pattern=a=b", "alpine",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"kernel.randomize_va_space": "0", "kernel.core_pattern": "a=b"}
+	if !reflect.DeepEqual(parsed.sysctls, want) {
+		t.Errorf("kernel parameters %v, want %v", parsed.sysctls, want)
+	}
+
+	for _, text := range []string{"kernel.randomize_va_space", "=0", ""} {
+		if _, err := parseImageRun([]string{"--sysctl", text, "alpine"}); err == nil {
+			t.Errorf("--sysctl %q was accepted", text)
+		}
+	}
+}
+
 // TestParsePull checks that pull takes one image and nothing else.
 func TestParsePull(t *testing.T) {
 	reference, err := parsePull([]string{"redis:alpine"})

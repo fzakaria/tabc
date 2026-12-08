@@ -116,6 +116,7 @@ $ tabc run -v "$PWD":/work -w /work alpine ls
 | `-i`, `-t`             | keep stdin open, give the program a terminal  |
 | `-e`, `-w`, `-u`, `-m` | environment, directory, user, memory          |
 | `--cpus`               | how many CPUs the guest has, 2 is the default |
+| `--sysctl name=value`  | set a parameter of the guest's kernel         |
 | `-p host:container`    | publish a port, on loopback by default        |
 | `-v dir:/path[:ro]`    | mount a directory, live and writable          |
 | `--name`, `--network`  | let containers find each other by name        |

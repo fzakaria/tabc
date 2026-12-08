@@ -52,6 +52,8 @@ type Overrides struct {
 	// Cwd and User replace the image's when not empty.
 	Cwd  string
 	User string
+	// Sysctls are kernel parameters to set in the guest, name to value.
+	Sysctls map[string]string
 }
 
 // Spec returns what the guest's init is told for a container of this
@@ -104,6 +106,7 @@ func Spec(config v1.Config, overrides Overrides, tree rootfs.Tree) (guest.Spec, 
 		UID:      uid,
 		GID:      gid,
 		Hostname: defaultHostname,
+		Sysctls:  overrides.Sysctls,
 		Files: map[string]string{
 			hostsPath:    hostsContent,
 			resolvPath:   resolvContent,

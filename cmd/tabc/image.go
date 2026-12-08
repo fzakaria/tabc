@@ -65,6 +65,8 @@ type imageRun struct {
 	volumes     []plan.Volume
 	name        string
 	networks    []string
+	// sysctls are kernel parameters to set in the guest, name to value.
+	sysctls map[string]string
 	// aliases are more names the container answers to on each network.
 	aliases []string
 	image   string
@@ -194,6 +196,12 @@ func parseImageRun(args []string) (imageRun, error) {
 			if err == nil {
 				parsed.cpus, err = parseCPUs(text)
 			}
+		case "--sysctl":
+			var text string
+			text, err = value(name, inline, hasInline)
+			if err == nil {
+				err = parsed.setSysctl(text)
+			}
 		default:
 			err = fmt.Errorf("unknown flag %s", arg)
 		}
@@ -201,7 +209,7 @@ func parseImageRun(args []string) (imageRun, error) {
 			return parsed, err
 		}
 	}
-	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--pull] [--name name] [--network network] [--network-alias name] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] <image> [program...]")
+	return parsed, errors.New("usage: tabc run [-it] [--open | --link] [--pull] [--name name] [--network network] [--network-alias name] [-p [address:]host:container] [-v directory:/path[:ro]] [-e NAME=value] [-w dir] [-u user] [--entrypoint program] [-m memory] [--cpus count] [--sysctl name=value] <image> [program...]")
 }
 
 // parsePull reads the words after `pull`: one image.
@@ -315,6 +323,24 @@ func parseCPUs(text string) (int, error) {
 	return int(math.Ceil(count)), nil
 }
 
+// sysctlAssign parts a kernel parameter's name from the value.
+const sysctlAssign = "="
+
+// setSysctl records one kernel parameter as `docker run --sysctl` takes
+// one, name=value. The value may be empty and may hold the sign itself.
+func (run *imageRun) setSysctl(text string) error {
+	name, value, found := strings.Cut(text, sysctlAssign)
+	if !found || name == "" {
+		return fmt.Errorf("kernel parameter %q is not written name=value", text)
+	}
+
+	if run.sysctls == nil {
+		run.sysctls = map[string]string{}
+	}
+	run.sysctls[name] = value
+	return nil
+}
+
 // runImage pulls an image and runs a program from it, and returns the
 // program's status.
 func runImage(args []string) (int, error) {
@@ -350,6 +376,7 @@ func runImage(args []string) (int, error) {
 		Env:               parsed.env,
 		Cwd:               parsed.cwd,
 		User:              parsed.user,
+		Sysctls:           parsed.sysctls,
 	}
 	if parsed.terminal {
 		overrides.Env = append([]string{envTerm}, overrides.Env...)

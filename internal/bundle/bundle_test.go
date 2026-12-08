@@ -106,6 +106,34 @@ func TestGuestSpec(t *testing.T) {
 	}
 }
 
+// TestGuestSpecSysctls checks that the kernel parameters a
+// configuration sets reach the guest, and that a configuration with
+// none sets none. Each bundle is written to disk and loaded.
+func TestGuestSpecSysctls(t *testing.T) {
+	process := &specs.Process{Args: []string{"true"}}
+
+	dir := writeBundle(t, specs.Spec{
+		Process: process,
+		Linux:   &specs.Linux{Sysctl: map[string]string{"kernel.randomize_va_space": "0"}},
+	})
+	b, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sysctls := b.GuestSpec(NetworkOn).Sysctls
+	if len(sysctls) != 1 || sysctls["kernel.randomize_va_space"] != "0" {
+		t.Errorf("kernel parameters %v", sysctls)
+	}
+
+	b, err = Load(writeBundle(t, specs.Spec{Process: process}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sysctls := b.GuestSpec(NetworkOn).Sysctls; len(sysctls) != 0 {
+		t.Errorf("a configuration with no kernel parameters set %v", sysctls)
+	}
+}
+
 // TestGuestSpecDefaults checks a bare configuration, as `runc spec`
 // writes one: the directory defaults to the root and the container
 // still gets localhost by name.
