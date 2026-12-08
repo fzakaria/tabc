@@ -178,15 +178,20 @@ may answer strangers on a published port, so it gets the layout Linux
 would give it.
 
 A container that would rather have the speed sets the parameter
-itself: `--sysctl kernel.randomize_va_space=0`, or `linux.sysctl` in a
-bundle, which is where `docker run --sysctl` puts one. With it, 300
-runs of `/bin/true` in `alpine:3.22` take 1.47 s from `tabc run` to the
-end and 1.60 s without, on two CPUs. tabc-init writes each parameter
-under `/proc/sys` before the program starts, and a parameter the
-kernel lacks stops the container with status 125. runc refuses every
-parameter that no namespace holds apart, this one among them, because
-its kernel is the host's. The guest's kernel is the container's alone,
-so tabc sets whichever parameter the kernel has.
+itself: `tabc run --sysctl kernel.randomize_va_space=0`, `sysctls:` in
+a Compose file, or `linux.sysctl` in a bundle. `docker run --sysctl`
+refuses this name on its own command line, before any runtime is
+asked; the names Docker knows a namespace for, `net.*` among them, it
+passes on, and they reach the guest the same way. With randomisation
+off, 300 runs of `/bin/true` in `alpine:3.22` take 1.47 s from
+`tabc run` to the end and 1.60 s with it on, on two CPUs.
+
+tabc-init writes each parameter under `/proc/sys` before the program
+starts, and a parameter the kernel lacks stops the container with
+status 125. runc refuses every parameter that no namespace holds
+apart, this one among them, because its kernel is the host's. The
+guest's kernel is the container's alone, so tabc sets whichever
+parameter the kernel has.
 
 ## A page you can see
 
