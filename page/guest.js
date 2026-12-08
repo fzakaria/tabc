@@ -77,13 +77,23 @@ const SINGLE_CPU = 1;
 const KERNEL_ONE_CPU_URL = "unkernel/unkernel.wasm";
 const KERNEL_SMP_URL = "unkernel/unkernel-smp.wasm";
 
-// The guest kernel's command line: the SDK's own, and one parameter
-// more. Linux waits out an RCU grace period, tens of milliseconds once
-// a second CPU is up, in calls such as closing a packet socket, and the
-// guest's DHCP client at boot makes six of them: 190 ms before the
-// first program can start. The parameter has the kernel interrupt the
-// other CPUs and end the grace period at once.
-const KERNEL_CMDLINE = "console=hvc0 rdinit=/init rcupdate.rcu_expedited=1";
+// The guest kernel's command line: the SDK's own, and two parameters
+// more.
+//
+// rcupdate.rcu_expedited=1: Linux waits out an RCU grace period, tens
+// of milliseconds once a second CPU is up, in calls such as closing a
+// packet socket, and the guest's DHCP client at boot makes six of them:
+// 190 ms before the first program can start. The parameter has the
+// kernel interrupt the other CPUs and end the grace period at once.
+//
+// kw.smp=boot: unkernel's kernel brings the CPUs after the first up
+// once boot is done and the first CPU has idled, and the guest's relay
+// takes no program until every CPU is up, which is 0.25 s more before a
+// container's program starts on two CPUs. That order suits a distro's
+// boot, whose many short programs run faster on one CPU. This guest's
+// boot is one init, so the parameter has the kernel bring every CPU up
+// during its own start.
+const KERNEL_CMDLINE = "console=hvc0 rdinit=/init rcupdate.rcu_expedited=1 kw.smp=boot";
 
 // The first byte of a binary message says which stream its bytes are.
 const Stream = Object.freeze({

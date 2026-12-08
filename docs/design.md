@@ -152,7 +152,7 @@ A second CPU costs start-up time: `echo hi` takes 0.9 s on one CPU and
 on one CPU, 22 s on two and 18 s on four on the laptop, and 22 s, 13 s
 and 7 s on an M4.
 
-Two things keep that cost to a tenth of a second, where it was 0.4 s.
+Three things keep that cost to a tenth of a second, where it was 0.4 s.
 The SDK carries the several-CPU kernel as a binary difference from the
 one-CPU kernel and applies the difference in the page at every boot,
 150 ms; tabc's build applies the difference once (`nix/unkernel.nix`)
@@ -161,7 +161,21 @@ and the page loads the result. And the guest boots with
 packet sockets, each call waits out an RCU grace period once a second
 CPU is up, and the six calls took 190 ms. With the parameter a busy
 guest ran no slower: forks, short connections, a 100 MB download and
-installing packages were each within 6% either way on two CPUs.
+installing packages were each within 6% either way on two CPUs. And
+the guest boots with `kw.smp=boot`: since 0.3.0 unkernel's kernel
+brings the later CPUs up only after boot, once the first has idled,
+which suits a distro's boot of many short programs, and its relay
+takes no program before every CPU is up. For a guest whose boot is one
+init that wait was 0.25 s of an `echo hi` on two CPUs, and the
+parameter has the kernel bring the CPUs up during its own start.
+
+The guest keeps address-space layout randomisation on. unkernel boots
+a guest with it off unless asked (the SDK's `aslr`), because its
+emulator reuses the code an earlier process compiled when every run of
+a program maps at the same addresses: 300 short processes take 2.7 s
+with it off and 3.1 s with it on, on two CPUs. A container's program
+may answer strangers on a published port, so it gets the layout Linux
+would give it.
 
 ## A page you can see
 
