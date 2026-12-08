@@ -1104,6 +1104,13 @@ async function main() {
   const vm = await createKernel({
     kernel: new URL(cpus > SINGLE_CPU ? KERNEL_SMP_URL : KERNEL_ONE_CPU_URL, location.href).href,
     cmdline: KERNEL_CMDLINE,
+    // Address-space layout randomisation, which Linux has on by default
+    // and unkernel's guest has off unless asked: unkernel's emulator
+    // reuses the code an earlier process compiled when a program maps
+    // at the same addresses in every run. A container's program may
+    // answer strangers on a published port, so the container keeps the
+    // layout a Linux machine would give the program.
+    aslr: true,
     memoryMiB: config.memoryMiB,
     cpus,
     ...(config.network ? { net: supervisorNet() } : {}),

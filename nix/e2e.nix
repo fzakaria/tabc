@@ -145,6 +145,12 @@ pkgs.runCommand "tabc-e2e"
     echo "expedited grace periods"
     test "$(run expedited cat /sys/kernel/rcu_expedited < /dev/null)" = 1
 
+    # unkernel boots a guest with address-space layout randomisation
+    # off unless the page asks for it, and the page asks: a container's
+    # program gets the layout Linux gives one by default.
+    echo "address-space layout randomisation"
+    test "$(run aslr cat /proc/sys/kernel/randomize_va_space < /dev/null)" = 2
+
     # A second program in a container that is running. The container's
     # own program leaves a file and waits; each exec is checked the way
     # a container's program was above.
