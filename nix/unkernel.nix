@@ -9,11 +9,11 @@
 # container's page draws nothing.
 { pkgs }:
 let
-  version = "0.2.0-261128-df6d726";
+  version = "0.3.0-261208-e33fa0c";
 
   tarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/unkernel/-/unkernel-${version}.tgz";
-    sha256 = "1zbdq51gc22bz8ckpsjm1naaysjn4hzf6kbiy9n36qb9qmvyrghf";
+    sha256 = "09j9l9w5ygw9kbhi68q2dd9iwjlbl21gz43s9cbn7afbcqn0y58b";
   };
 
   # PATCHED: remove `source`, `kwbox`, both patches under ./unkernel and
@@ -43,8 +43,8 @@ let
     owner = "pithings";
     repo = "unkernel";
     # The commit `version` ends in.
-    rev = "df6d726178d9f37b141a8f3af5f355cc36590f67";
-    hash = "sha256-ucqfmQkkixeo9bXhPi43hRvajK25LvwZp9L0pxNwbFY=";
+    rev = "e33fa0cd7c874eda0f3d586eb58832b14ccea7b1";
+    hash = "sha256-1vIbqiyXrWKUOGOtBlUBYZsfxSmrdBIg7Yq/UEcKF8w=";
   };
 
   # The guest tools unkernel links into kwbox, each with its main
@@ -57,6 +57,7 @@ let
     "kw9p"
     "kwwasi"
     "kwcmd"
+    "kwhotplug"
   ];
   guestCc = "zig cc -target aarch64-linux-musl -mcpu=generic -static -O2 -s -ffile-prefix-map=$PWD/=";
 

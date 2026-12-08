@@ -1,8 +1,7 @@
 diff --git a/guest/src/kwtty.c b/guest/src/kwtty.c
-index bdf6f4b..209f9fa 100644
 --- a/guest/src/kwtty.c
 +++ b/guest/src/kwtty.c
-@@ -51,8 +51,8 @@
+@@ -52,8 +52,8 @@
   *                            know it keeps its sessions), 8 DETACH (u32
   *                            timeout in ms, 0 for 60 s, then the session id:
   *                            1 to 64 of A-Z a-z 0-9 . _ -; a detachable
@@ -13,7 +12,7 @@ index bdf6f4b..209f9fa 100644
   *                            over that detachable session instead of
   *                            starting one; the size is the window's now,
   *                            and every other option but REPLAY is
-@@ -68,7 +68,8 @@
+@@ -69,7 +69,8 @@
   *                            and STDERR; bit 1: CONNECT; bit 2: USER; bit 3:
   *                            DETACH, ATTACH and REPLAY), u32 program pid
   *                            (0 with CONNECT), u32 pts number (0xffffffff
@@ -23,7 +22,7 @@ index bdf6f4b..209f9fa 100644
   *                  2 DATA    bytes from the pty, or stdout
   *                  4 EXIT    u8 how (0 exited, 1 signal), u8 exit status or
   *                            signal number, u8 core dumped
-@@ -120,6 +121,15 @@
+@@ -121,6 +122,15 @@
   * at OPEN, so a second session with the id is refused: "EEXIST: ..."), and
   * passes the vsock socket with SCM_RIGHTS and the size; the session takes
   * it only from a root peer (SO_PEERCRED) and answers one byte.
@@ -39,7 +38,7 @@ index bdf6f4b..209f9fa 100644
   */
  #define _GNU_SOURCE
  #include <errno.h>
-@@ -180,7 +190,8 @@
+@@ -182,7 +192,8 @@
  #define FEAT_CONNECT	0x02		/* OPENED: CONNECT */
  #define FEAT_USER	0x04		/* OPENED: USER */
  #define FEAT_DETACH	0x08		/* OPENED: DETACH, ATTACH and REPLAY */
@@ -49,7 +48,7 @@ index bdf6f4b..209f9fa 100644
  #define NO_PTS		0xffffffffU
  /* The account sessions and the console run as unless asked otherwise. */
  #define DEFAULT_USER	"user"
-@@ -768,6 +779,7 @@ struct session {
+@@ -835,6 +846,7 @@
  	int oend[2];			/* that output has ended (EIO on the master, EOF on a pipe) */
  	int in_dead;			/* writes to `in` fail (nobody has the pty open, or EPIPE): discard input */
  	int pipes, next;		/* PIPES; which output to read first */
@@ -57,7 +56,7 @@ index bdf6f4b..209f9fa 100644
  	pid_t pid;
  	int status, reaped, final;
  	int64_t quiet_at;		/* since when output is drained */
-@@ -796,6 +808,10 @@ struct session {
+@@ -863,6 +875,10 @@
  	size_t rplen, rpoff;
  	int64_t jiggle_at;		/* the second size of a redraw: when, and what */
  	struct winsize jiggle_ws;
@@ -68,7 +67,7 @@ index bdf6f4b..209f9fa 100644
  };
  
  static struct session x;
-@@ -818,6 +834,7 @@ static void hangup(void)
+@@ -885,6 +901,7 @@
  			kill(-x.pid, SIGHUP);
  	}
  	x.m = x.ifd = x.ofd[0] = x.ofd[1] = -1;
@@ -76,7 +75,7 @@ index bdf6f4b..209f9fa 100644
  }
  
  /*
-@@ -882,10 +899,16 @@ static void free_replay(void)
+@@ -949,10 +966,16 @@
  /*
   * The connection was reset under a detachable session (a snapshot restore,
   * see the top): let it go and keep the program; an attach takes it again.
@@ -94,7 +93,7 @@ index bdf6f4b..209f9fa 100644
  	close(x.s);
  	x.s = -1;
  	x.olen = x.ooff = 0;
-@@ -909,7 +932,7 @@ static void conn_lost(int e)
+@@ -976,7 +999,7 @@
  	int err = 0;
  	socklen_t len = sizeof(err);
  
@@ -103,7 +102,7 @@ index bdf6f4b..209f9fa 100644
  		end_session();
  	if (e != ECONNRESET && e != ENOTCONN &&
  	    (getsockopt(x.s, SOL_SOCKET, SO_ERROR, &err, &len) || err != ECONNRESET))
-@@ -1218,9 +1241,12 @@ static void attach(int fd, const unsigned char *msg)
+@@ -1285,9 +1308,12 @@
  	x.have = x.rem = 0;
  	x.until = 0;
  	free_replay();
@@ -119,7 +118,7 @@ index bdf6f4b..209f9fa 100644
  	put16(opened, KWTTY_VERSION);
  	put32(opened + 2, FEATURES);
  	put32(opened + 6, x.pid);
-@@ -1261,7 +1287,7 @@ static void take_attach(void)
+@@ -1328,7 +1354,7 @@
  		for (ch = CMSG_FIRSTHDR(&mh); ch; ch = CMSG_NXTHDR(&mh, ch))
  			if (ch->cmsg_level == SOL_SOCKET && ch->cmsg_type == SCM_RIGHTS && ch->cmsg_len >= CMSG_LEN(sizeof(int)))
  				memcpy(&fd, CMSG_DATA(ch), sizeof(int));
@@ -128,7 +127,7 @@ index bdf6f4b..209f9fa 100644
  		goto out;
  	if (send(c, "\1", 1, MSG_NOSIGNAL) != 1)
  		goto out;
-@@ -1293,6 +1319,9 @@ static void __attribute__((noreturn)) session_loop(void)
+@@ -1360,6 +1386,9 @@
  		for (int i = 0; i < 2; i++) {
  			open[i] = x.ofd[i] >= 0 && !x.oend[i];
  			rd[i] = open[i] && !x.olen && !x.final && !replaying && !x.out_done;
@@ -138,7 +137,7 @@ index bdf6f4b..209f9fa 100644
  		}
  
  		if (x.final && !x.olen)
-@@ -1314,6 +1343,14 @@ static void __attribute__((noreturn)) session_loop(void)
+@@ -1381,6 +1410,14 @@
  			else
  				min_timeout(&timeout, x.jiggle_at - now);
  		}
@@ -153,7 +152,7 @@ index bdf6f4b..209f9fa 100644
  		/* REPLAY goes first, before new output. */
  		if (replaying && !x.olen) {
  			size_t n = x.rplen - x.rpoff < OUT_MAX ? x.rplen - x.rpoff : OUT_MAX;
-@@ -1333,9 +1370,11 @@ static void __attribute__((noreturn)) session_loop(void)
+@@ -1400,9 +1437,11 @@
  		 * may still be in flight), or after DRAIN_MAX bytes: what the
  		 * program's own children left behind is far less, and a
  		 * background job that keeps printing (yes & exit) must not
@@ -167,7 +166,7 @@ index bdf6f4b..209f9fa 100644
  			int64_t left = x.quiet_at + DRAIN_MS - now;
  
  			if (x.out_done || !(open[0] || open[1]) || left <= 0 || x.drained > DRAIN_MAX) {
-@@ -1414,7 +1453,7 @@ static void __attribute__((noreturn)) session_loop(void)
+@@ -1481,7 +1520,7 @@
  				continue;
  			n = read(x.ofd[i], x.out + HDR, OUT_MAX);
  			if (n > 0) {
@@ -176,7 +175,7 @@ index bdf6f4b..209f9fa 100644
  					ring_put(x.out + HDR, n);
  				if (x.reaped)
  					x.drained += n;
-@@ -1756,8 +1795,6 @@ static void __attribute__((noreturn)) session(int s)
+@@ -1823,8 +1862,6 @@
  		relay(s, t);
  	}
  
