@@ -7,8 +7,28 @@
 # entry imports, and the kernel twice over, built for one CPU and for
 # several. The Node entry, the CLI and the GPU renderers stay behind: a
 # container's page draws nothing.
-{ pkgs }:
+#
+# `kernel` says which kernel and SDK come out:
+#
+#   "patched"    tabc's own: the two patches below, which keep a
+#                program on pipes through a park and a restore.
+#   "published"  the files of the npm package, byte for byte. Whoever
+#                serves the kernel to many pages can then send the
+#                pages to a mirror of the npm package for it, which is
+#                what tabernetes does. The page runs a program on
+#                pipes in a session a restore would end, and refuses
+#                to park that container (page/guest.js).
+{
+  pkgs,
+  kernel ? "patched",
+}:
+assert builtins.elem kernel [
+  "patched"
+  "published"
+];
 let
+  patched = kernel == "patched";
+
   version = "0.3.0-261208-e33fa0c";
 
   tarball = pkgs.fetchurl {
@@ -108,14 +128,16 @@ in
 pkgs.runCommand "tabc-unkernel-${version}"
   {
     nativeBuildInputs = [ pkgs.nodejs ];
-    passthru = { inherit version; };
+    passthru = { inherit version tarball kernel; };
   }
   ''
     mkdir -p unpack $out/_chunks
     tar -xzf ${tarball} -C unpack
 
-    # PATCHED: the host's side of pipe sessions that survive a restore.
-    patch -p1 -d unpack/package < ${./unkernel/sdk-pipe-detach.patch}
+    ${pkgs.lib.optionalString patched ''
+      # PATCHED: the host's side of pipe sessions that survive a restore.
+      patch -p1 -d unpack/package < ${./unkernel/sdk-pipe-detach.patch}
+    ''}
 
     cp unpack/package/dist/web.mjs $out/web.mjs
     cp unpack/package/dist/_chunks/core.mjs $out/_chunks/core.mjs
@@ -124,9 +146,21 @@ pkgs.runCommand "tabc-unkernel-${version}"
     # carries it: the difference is against those bytes.
     node ${deriveSmp} "$out/_chunks/core.mjs" unpack/package/dist/unkernel.wasm unkernel-smp.wasm
 
-    # PATCHED: the guest's side, into the base system of each kernel.
-    node ${./unkernel/replace-kwbox.mjs} unpack/package/dist/unkernel.wasm ${kwbox} $out/unkernel.wasm
-    node ${./unkernel/replace-kwbox.mjs} unkernel-smp.wasm ${kwbox} $out/unkernel-smp.wasm
+    ${
+      if patched then
+        ''
+          # PATCHED: the guest's side, into the base system of each kernel.
+          node ${./unkernel/replace-kwbox.mjs} unpack/package/dist/unkernel.wasm ${kwbox} $out/unkernel.wasm
+          node ${./unkernel/replace-kwbox.mjs} unkernel-smp.wasm ${kwbox} $out/unkernel-smp.wasm
+        ''
+      else
+        ''
+          # The published kernel, and the several-CPU kernel as the
+          # SDK itself would derive it in the page.
+          cp unpack/package/dist/unkernel.wasm $out/unkernel.wasm
+          cp unkernel-smp.wasm $out/unkernel-smp.wasm
+        ''
+    }
 
     # The kernel is GPL-2.0 and the SDK MIT; both licenses and the notices
     # of what the package carries travel with the files.

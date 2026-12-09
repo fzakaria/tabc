@@ -36,6 +36,25 @@
           # TABC_SHARE names this.
           share = import ./nix/share.nix { inherit pkgs; };
 
+          # the same three on the kernel unkernel publishes, byte for
+          # byte, where tabc's own carries two patches
+          # (nix/unkernel.nix). For whoever serves the kernel to many
+          # pages from a mirror of the npm package, as tabernetes
+          # does; the price is that a container without a terminal
+          # cannot be parked.
+          share-published = import ./nix/share.nix {
+            inherit pkgs;
+            kernel = "published";
+          };
+          tabc-published = import ./nix/package.nix {
+            inherit pkgs;
+            share = share-published;
+          };
+          release-published = import ./nix/release.nix {
+            inherit pkgs;
+            share = share-published;
+          };
+
           # the runtime for a Mac, built here: one file to copy over.
           # Go cross-compiles with no toolchain but its own.
           tabc-darwin = import ./nix/package.nix {
@@ -85,6 +104,14 @@
           e2e = import ./nix/e2e.nix {
             inherit pkgs;
             inherit (packages) tabc;
+            bundle = packages.example;
+          };
+
+          # the runtime on the published kernel: its kernel is the npm
+          # package's, a program on pipes runs, and a park is refused
+          e2e-published = import ./nix/e2e-published.nix {
+            inherit pkgs;
+            tabc = packages.tabc-published;
             bundle = packages.example;
           };
         }

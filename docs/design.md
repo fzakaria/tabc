@@ -348,6 +348,18 @@ its pipes full and nothing is lost, and the frame the reset cut off is
 sent again to whoever attaches. Without it a program on pipes would
 have to be put on a terminal to be saved, and would see one.
 
+The patch changes one file of the base system inside the kernel, so
+tabc's kernel is not the file unkernel publishes to npm. Something
+that serves the kernel to many pages and wants a mirror of the npm
+package to carry it needs the published bytes, and the flake builds
+tabc that way too: `share-published`, `tabc-published` and
+`release-published`. The page finds out which it has when it starts
+the program. unkernel's own SDK refuses a detachable session on pipes
+before the guest is asked anything, and the page then starts the
+program on plain pipes and refuses every park of that container, since
+the snapshot would hold a program no restore could reach. A container
+with a terminal parks on either build.
+
 ### What is lost
 
 - Connections. The guest's sockets are in the snapshot and their other

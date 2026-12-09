@@ -838,16 +838,41 @@ async function runOnTerminal(vm, config, incoming) {
   return followTerminal(pty, incoming);
 }
 
+// What a restore does to the container's program: the guest keeps the
+// program's session, or ends it. A program whose session a restore
+// ends cannot be parked.
+const Restore = Object.freeze({
+  KEEPS: "keeps",
+  ENDS: "ends",
+});
+
+// Why a park is refused for a program whose session a restore ends.
+const PARK_REFUSED =
+  "the program is on pipes, and this tabc carries unkernel's published kernel, " +
+  "which keeps only a program on a terminal through a park; run the container with -t";
+
 // Run the container's program on pipes, in a session the guest keeps
 // through a restore as it keeps a terminal's (nix/unkernel.nix has the
-// patch to unkernel that makes a pipe session detachable).
-async function runOnPipes(vm, incoming) {
-  const program = await vm.spawn(`${BIN_DIR}/${INIT_NAME}`, [`${BIN_DIR}/${SPEC_NAME}`], {
-    pty: false,
-    user: "root",
-    cwd: "/",
-    detachable: true,
-  });
+// patch to unkernel that makes a pipe session detachable). unkernel as
+// published has no such session: its SDK refuses the option for pipes
+// with a RangeError before the guest is asked anything, so the program
+// has not started and is started again on plain pipes. `plain` is
+// called when that happens.
+async function runOnPipes(vm, incoming, plain) {
+  const file = `${BIN_DIR}/${INIT_NAME}`;
+  const args = [`${BIN_DIR}/${SPEC_NAME}`];
+  const options = { pty: false, user: "root", cwd: "/" };
+
+  let program;
+  try {
+    program = await vm.spawn(file, args, { ...options, detachable: true });
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+    plain();
+    program = await vm.spawn(file, args, options);
+  }
   return followPipes(program, incoming);
 }
 
@@ -997,6 +1022,9 @@ async function main() {
   // The park the supervisor asked for, once it has: a promise of the
   // park's numbers. Null again when the guest could not be saved.
   let parking = null;
+  // What a restore would do to the container's program, which decides
+  // whether a park is taken or refused.
+  let restore = Restore.KEEPS;
   const dispatch = (message) => {
     if (message instanceof ArrayBuffer) {
       incoming.onInput(new Uint8Array(message).subarray(1));
@@ -1029,6 +1057,12 @@ async function main() {
         connectInbound(guest, id, port).catch((error) =>
           tell(ToSupervisor.LOG, { message: `inbound to port ${port}: ${error}` }),
         );
+        return;
+      }
+      if (t === FromSupervisor.PARK && restore === Restore.ENDS) {
+        // A snapshot of this guest would hold a program no restore
+        // could reach, whether the guest was to stop or to run on.
+        tell(ToSupervisor.PARK_FAILED, { message: PARK_REFUSED });
         return;
       }
       if (t === FromSupervisor.PARK && request.keep === true) {
@@ -1181,7 +1215,11 @@ async function main() {
     setStatus(State.WAITING, "created");
     tell(ToSupervisor.READY);
     await start;
-    running = config.terminal ? runOnTerminal(vm, config, incoming) : runOnPipes(vm, incoming);
+    running = config.terminal
+      ? runOnTerminal(vm, config, incoming)
+      : runOnPipes(vm, incoming, () => {
+          restore = Restore.ENDS;
+        });
   }
   setStatus(State.RUNNING, "running");
 

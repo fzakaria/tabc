@@ -1,9 +1,13 @@
 # Everything the supervisor serves to a container's page: the page
 # itself, the unkernel SDK with its kernel, the terminal the page shows
-# the program on, and the guest's init.
-{ pkgs }:
+# the program on, and the guest's init. `kernel` is nix/unkernel.nix's:
+# tabc's patched kernel, or the one unkernel publishes.
+{
+  pkgs,
+  kernel ? "patched",
+}:
 let
-  unkernel = import ./unkernel.nix { inherit pkgs; };
+  unkernel = import ./unkernel.nix { inherit pkgs kernel; };
   init = import ./init.nix { inherit pkgs; };
   xterm = import ./xterm.nix { inherit pkgs; };
 in
