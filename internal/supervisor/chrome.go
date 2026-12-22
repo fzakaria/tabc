@@ -60,6 +60,9 @@ var chromiumFlags = []string{
 	// forever: the page never boots the guest. The profile is thrown
 	// away with the container, so a key kept in memory is enough.
 	"--use-mock-keychain",
+	// A park and a restore leave the page with copies of the guest's
+	// memory. The page frees them with gc() once it is done with them.
+	"--js-flags=--expose-gc",
 }
 
 // makeProfile makes the browser's profile directory for a container
