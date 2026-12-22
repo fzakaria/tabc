@@ -898,6 +898,15 @@ async function followPipes(program, incoming) {
   return statusOf(await program.ended);
 }
 
+// Free the copies of the guest's memory that saving it and resuming it
+// leave behind. They are garbage by then, but a page whose guest is idle
+// allocates next to nothing, so its browser may never collect them. A
+// browser the supervisor started has gc() (chromiumFlags); any other
+// frees them when it next collects.
+function freeSnapshots() {
+  globalThis.gc?.();
+}
+
 // Send a saved guest to the supervisor, which was asked to park the
 // container, and fill stats with how long each step took, in
 // milliseconds, and the snapshot's size. `asked` is when the save
@@ -939,6 +948,7 @@ async function saveAndRunOn(vm) {
   const asked = performance.now();
   const stats = {};
   await storeSnapshot(await vm.snapshot({}), asked, stats);
+  freeSnapshots();
   return stats;
 }
 
@@ -1195,6 +1205,9 @@ async function main() {
     // so the snapshot lists one.
     const restored = performance.now();
     const [session] = parked.snapshot.ttys ?? [];
+    // The kernel has a copy of its own by now, and this function, which
+    // lives as long as the container does, would keep the snapshot's.
+    delete parked.snapshot;
     if (session === undefined) {
       throw new Error("the snapshot has no session of the program's to take over");
     }
@@ -1206,6 +1219,7 @@ async function main() {
         attachMs: performance.now() - restored,
       },
     });
+    freeSnapshots();
     // The snapshot says which kind of session the program is in, and
     // the container's plan cannot say otherwise now.
     running = session.pipes ? followPipes(program, incoming) : followTerminal(program, incoming);

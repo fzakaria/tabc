@@ -308,6 +308,12 @@ lies, and hands it to the SDK in place of booting. The guest resumes
 with the CPUs and the memory it was saved with, whatever the machine
 would have given a new one.
 
+The snapshot the page fetched is a second copy of what the guest uses.
+Once the guest runs, the page lets the copy go and has the browser
+collect it at once with `gc()`, which the supervisor's browser is
+started with: an idle page allocates too little for the browser to
+collect anything on its own.
+
 A file that is not a snapshot file is refused before anything starts.
 A guest the first page cannot resume fails the container with the
 page's reason: no page was ever the container, so there is nothing to
