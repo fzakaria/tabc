@@ -29,11 +29,11 @@ assert builtins.elem kernel [
 let
   patched = kernel == "patched";
 
-  version = "0.3.0-261208-e33fa0c";
+  version = "0.3.0-261211-8c60aa6";
 
   tarball = pkgs.fetchurl {
     url = "https://registry.npmjs.org/unkernel/-/unkernel-${version}.tgz";
-    sha256 = "09j9l9w5ygw9kbhi68q2dd9iwjlbl21gz43s9cbn7afbcqn0y58b";
+    sha256 = "0x2sqx7ddb7nyhy3lcda4kqv6iq3ifmwj6sgh8frajm7ayb8hwc1";
   };
 
   # PATCHED: remove `source`, `kwbox`, both patches under ./unkernel and
@@ -63,8 +63,8 @@ let
     owner = "pithings";
     repo = "unkernel";
     # The commit `version` ends in.
-    rev = "e33fa0cd7c874eda0f3d586eb58832b14ccea7b1";
-    hash = "sha256-1vIbqiyXrWKUOGOtBlUBYZsfxSmrdBIg7Yq/UEcKF8w=";
+    rev = "8c60aa603a3e57e385b2abc7217702faf9a6cf81";
+    hash = "sha256-TZ01Sp2znYfrOsE9b/sR6yLoJXFLhR2hHT2R0MAtrgw=";
   };
 
   # The guest tools unkernel links into kwbox, each with its main
