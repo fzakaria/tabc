@@ -45,6 +45,15 @@ const (
 // directory the system keeps a user's short-lived files in.
 const rootDirName = "tabc"
 
+// What a container's id may not hold.
+const (
+	// idSeparators are the path separators of every system tabc runs on.
+	idSeparators = `/\`
+	// reservedPrefix starts the names of what the root holds besides
+	// containers, such as the network registry (internal/netreg).
+	reservedPrefix = "."
+)
+
 // The permissions of a container's directory and of its state file.
 const (
 	dirMode  = 0o711
@@ -96,11 +105,28 @@ func Dir(root, id string) string {
 	return filepath.Join(root, id)
 }
 
+// CheckID returns an error unless id can name a container's directory
+// under the root: one path element, and no leading dot, which is kept
+// for what the root holds besides containers. Both separators are
+// refused on every system, so an id made on one cannot escape the root
+// on another. filepath.IsLocal refuses the empty id, and on Windows
+// the names that are not a directory under the root at all: a path
+// relative to a drive, a stream of another file, a device. Create,
+// Load and Remove all check the id, not only Create: an id that was
+// never created must not be read or removed either. A caller that
+// builds a path with Dir before any of the three has to check the id
+// as well.
+func CheckID(id string) error {
+	if strings.ContainsAny(id, idSeparators) || strings.HasPrefix(id, reservedPrefix) || !filepath.IsLocal(id) {
+		return fmt.Errorf("invalid container id %q", id)
+	}
+	return nil
+}
+
 // Create makes a container's directory, and fails if the id is taken.
 func Create(root, id string) (string, error) {
-	// A leading dot is kept for what the root holds besides containers.
-	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
-		return "", fmt.Errorf("invalid container id %q", id)
+	if err := CheckID(id); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(root, dirMode); err != nil {
 		return "", err
@@ -137,6 +163,10 @@ func Save(dir string, c Container) error {
 func Load(root, id string) (Container, error) {
 	var c Container
 
+	if err := CheckID(id); err != nil {
+		return c, err
+	}
+
 	data, err := os.ReadFile(filepath.Join(Dir(root, id), stateFile))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -157,6 +187,11 @@ func Load(root, id string) (Container, error) {
 // Remove deletes a container's directory, and what the record names
 // elsewhere: the browser's profile and a parked guest's snapshot.
 func Remove(root, id string) error {
+	if err := CheckID(id); err != nil {
+		return err
+	}
+
+	// What the record names outside the container's directory.
 	if record, err := Load(root, id); err == nil {
 		if record.Profile != "" {
 			os.RemoveAll(record.Profile)
@@ -193,7 +228,7 @@ func List(root string) ([]Container, error) {
 	for _, entry := range entries {
 		// A leading dot is what the root holds besides containers, and
 		// a directory with no record yet is a container being made.
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), reservedPrefix) {
 			continue
 		}
 		record, err := Load(root, entry.Name())

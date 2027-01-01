@@ -67,6 +67,61 @@ func TestCreate(t *testing.T) {
 	}
 }
 
+// TestLoadAndRemoveRefuseEscapingIDs checks that an id Create would
+// refuse is refused by Load and Remove too, and that what such an id
+// names outside the root, the root itself and the network registry
+// inside it are all still there afterwards. The root is a temporary
+// directory with a sibling beside it, and the sibling holds a record
+// of its own, so an id that reaches the sibling would load that record
+// and remove the profile the record names.
+func TestLoadAndRemoveRefuseEscapingIDs(t *testing.T) {
+	base := t.TempDir()
+	root := base + "/root"
+	victim := base + "/victim"
+	// One root, with a container and the registry in it, and one
+	// directory beside the root that no container id may reach.
+	if _, err := Create(root, "c1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root + "/.networks", victim} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(victim+"/keep.txt", []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The sibling's record names a profile, which Remove deletes for a
+	// record Remove was able to load.
+	profile := base + "/profile"
+	if err := os.Mkdir(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(victim, Container{ID: "victim", Profile: profile}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The id that names the sibling goes first: were ".." removed
+	// before it, the sibling's record would be gone and Load would
+	// refuse "../victim" for the wrong reason.
+	for _, id := range []string{"../victim", "", ".", "..", "a/../../victim", `..\victim`, "a/b", ".networks"} {
+		if _, err := Load(root, id); err == nil {
+			t.Errorf("Load(%q) was accepted", id)
+		}
+		if err := Remove(root, id); err == nil {
+			t.Errorf("Remove(%q) was accepted", id)
+		}
+	}
+
+	// Nothing an escaping id could reach was removed.
+	for _, path := range []string{root + "/c1", root + "/.networks", victim + "/keep.txt", profile} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s is gone: %v", path, err)
+		}
+	}
+}
+
 // TestLoadMissing checks that asking for a container that was never
 // created is an error that says so.
 func TestLoadMissing(t *testing.T) {
