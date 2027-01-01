@@ -139,6 +139,12 @@ type Options struct {
 // Run supervises one container from creation to its program's end and
 // returns the status to exit with.
 func Run(options Options) int {
+	// The log is opened before the record is read, so the id is checked
+	// here: an id that escapes the root would put the log outside it.
+	if err := state.CheckID(options.ID); err != nil {
+		return failCreation(options.Ready, err)
+	}
+
 	dir := state.Dir(options.Root, options.ID)
 
 	// The supervisor's own stdout and stderr are the program's, so what

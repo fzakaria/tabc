@@ -71,7 +71,9 @@ func TestCreate(t *testing.T) {
 // refuse is refused by Load and Remove too, and that what such an id
 // names outside the root, the root itself and the network registry
 // inside it are all still there afterwards. The root is a temporary
-// directory with a sibling beside it.
+// directory with a sibling beside it, and the sibling holds a record
+// of its own, so an id that reaches the sibling would load that record
+// and remove the profile the record names.
 func TestLoadAndRemoveRefuseEscapingIDs(t *testing.T) {
 	base := t.TempDir()
 	root := base + "/root"
@@ -90,7 +92,20 @@ func TestLoadAndRemoveRefuseEscapingIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, id := range []string{"", ".", "..", "../victim", "a/../../victim", `..\victim`, "a/b", ".networks"} {
+	// The sibling's record names a profile, which Remove deletes for a
+	// record Remove was able to load.
+	profile := base + "/profile"
+	if err := os.Mkdir(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(victim, Container{ID: "victim", Profile: profile}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The id that names the sibling goes first: were ".." removed
+	// before it, the sibling's record would be gone and Load would
+	// refuse "../victim" for the wrong reason.
+	for _, id := range []string{"../victim", "", ".", "..", "a/../../victim", `..\victim`, "a/b", ".networks"} {
 		if _, err := Load(root, id); err == nil {
 			t.Errorf("Load(%q) was accepted", id)
 		}
@@ -98,7 +113,9 @@ func TestLoadAndRemoveRefuseEscapingIDs(t *testing.T) {
 			t.Errorf("Remove(%q) was accepted", id)
 		}
 	}
-	for _, path := range []string{root + "/c1", root + "/.networks", victim + "/keep.txt"} {
+
+	// Nothing an escaping id could reach was removed.
+	for _, path := range []string{root + "/c1", root + "/.networks", victim + "/keep.txt", profile} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("%s is gone: %v", path, err)
 		}
