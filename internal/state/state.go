@@ -96,10 +96,19 @@ func Dir(root, id string) string {
 	return filepath.Join(root, id)
 }
 
+// validID reports whether id can name a container's directory under
+// the root: one path element, and no leading dot, which is kept for
+// what the root holds besides containers. Both separators are refused
+// on every system, so an id made on one cannot escape the root on
+// another. Every way in checks it, not only Create: an id that was
+// never created must not be read or removed either.
+func validID(id string) bool {
+	return id != "" && !strings.ContainsAny(id, `/\`) && !strings.HasPrefix(id, ".")
+}
+
 // Create makes a container's directory, and fails if the id is taken.
 func Create(root, id string) (string, error) {
-	// A leading dot is kept for what the root holds besides containers.
-	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+	if !validID(id) {
 		return "", fmt.Errorf("invalid container id %q", id)
 	}
 	if err := os.MkdirAll(root, dirMode); err != nil {
@@ -137,6 +146,10 @@ func Save(dir string, c Container) error {
 func Load(root, id string) (Container, error) {
 	var c Container
 
+	if !validID(id) {
+		return c, fmt.Errorf("invalid container id %q", id)
+	}
+
 	data, err := os.ReadFile(filepath.Join(Dir(root, id), stateFile))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -157,6 +170,9 @@ func Load(root, id string) (Container, error) {
 // Remove deletes a container's directory, and what the record names
 // elsewhere: the browser's profile and a parked guest's snapshot.
 func Remove(root, id string) error {
+	if !validID(id) {
+		return fmt.Errorf("invalid container id %q", id)
+	}
 	if record, err := Load(root, id); err == nil {
 		if record.Profile != "" {
 			os.RemoveAll(record.Profile)
